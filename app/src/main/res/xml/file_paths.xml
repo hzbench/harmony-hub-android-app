@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only folder whose files Hub Remote hands to other apps: the debug log, which Settings > Troubleshooting can send. -->
+<paths>
+    <files-path name="logs" path="logs/" />
+</paths>

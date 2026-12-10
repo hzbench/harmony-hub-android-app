@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import androidx.core.content.FileProvider
 import java.util.concurrent.Executors
 
 /**
@@ -119,6 +120,60 @@ class UpdatesActivity : AppCompatActivity() {
         body.addView(line(getString(R.string.update_always_ask), secondary = true))
         body.addView(heading(getString(R.string.update_manual_heading)))
         body.addView(line(getString(R.string.update_manual_text), secondary = true))
+        troubleshooting()
+    }
+
+    private var testRunning = false
+
+    /** Debug logging: switch, connection test, and a way to read and send what was logged. */
+    private fun troubleshooting() {
+        body.addView(heading(getString(R.string.debug_heading)))
+        body.addView(check(R.string.debug_logging, DebugLog.enabled) { DebugLog.setEnabled(this, it); render() })
+        body.addView(line(getString(R.string.debug_explain), secondary = true))
+        if (!DebugLog.enabled) return
+        val shown = TextView(this).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+            text = DebugLog.text().lines().takeLast(SHOWN_LINES).joinToString("\n").ifBlank { getString(R.string.debug_empty) }
+        }
+        body.addView(button(getString(R.string.debug_test)) { runConnectionTest() }.apply { isEnabled = !testRunning })
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(button(getString(R.string.debug_share)) { shareLog() })
+            addView(button(getString(R.string.debug_refresh)) { render() })
+            addView(button(getString(R.string.debug_clear)) { DebugLog.clear(); render() })
+        })
+        body.addView(line(getString(R.string.debug_latest), secondary = true))
+        body.addView(shown)
+    }
+
+    private fun runConnectionTest() {
+        val hub = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE).getString(MainActivity.KEY_HUB_URL, null)
+        if (hub.isNullOrBlank()) { DebugLog.log("test", "no hub address is saved"); render(); return }
+        val cookie = try { android.webkit.CookieManager.getInstance().getCookie(hub) } catch (e: RuntimeException) { null }
+        testRunning = true
+        DebugLog.log("test", "--- connection test started")
+        render()
+        worker.execute {
+            try {
+                ConnectionProbe.run(hub, cookie) { DebugLog.log("test", it) }
+            } finally {
+                ui.post { testRunning = false; if (!isDestroyed) render() }
+            }
+        }
+    }
+
+    private fun shareLog() {
+        val file = DebugLog.file
+        if (file == null || !file.exists()) { AlertDialog.Builder(this).setMessage(R.string.debug_empty).setPositiveButton(android.R.string.ok, null).show(); return }
+        val uri = FileProvider.getUriForFile(this, "$packageName.logs", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.debug_subject))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, getString(R.string.debug_share)))
     }
 
     private fun check(label: Int, on: Boolean, changed: (Boolean) -> Unit) = CheckBox(this).apply {
@@ -155,6 +210,10 @@ class UpdatesActivity : AppCompatActivity() {
     }
 
     private var busyKind: UpdateKind? = null
+
+    private companion object {
+        const val SHOWN_LINES = 60
+    }
 
     private fun offerButtons(kind: UpdateKind, release: Release?, version: Version): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
