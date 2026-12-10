@@ -22,6 +22,11 @@ class UpdateSettings(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean("update_notify", true)
         set(value) = prefs.edit().putBoolean("update_notify", value).apply()
 
+    /** Troubleshooting: write the connection's story to the debug log (see DebugLog). */
+    var debugLogging: Boolean
+        get() = prefs.getBoolean("debug_logging", false)
+        set(value) = prefs.edit().putBoolean("debug_logging", value).apply()
+
     var includePre: Boolean
         get() = prefs.getBoolean("update_pre", false)
         set(value) = prefs.edit().putBoolean("update_pre", value).apply()

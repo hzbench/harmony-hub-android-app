@@ -12,3 +12,4 @@ app/build/
 *.keystore
 signing.properties
 /dist/
+.kotlin/

@@ -9,6 +9,10 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
+import android.os.SystemClock
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -92,15 +96,29 @@ class MainActivity : AppCompatActivity() {
     private val networkTracker = NetworkTracker()
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (networkTracker.available(network)) runOnUiThread { networkChanged(true) }  
+            DebugLog.log("net", "available: $network")
+            if (networkTracker.available(network)) runOnUiThread { networkChanged(true) }
         }
 
         override fun onLost(network: Network) {
+            DebugLog.log("net", "lost: $network")
             if (networkTracker.lost(network)) runOnUiThread { networkChanged(false) }
+        }
+
+        // "validated" is Android's own verdict that the network reaches the internet; a Wi-Fi
+        // that says false (or a VPN in the way) explains a hub that can't be reached.
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (!DebugLog.enabled) return
+            val transports = listOf("wifi" to NetworkCapabilities.TRANSPORT_WIFI, "cellular" to NetworkCapabilities.TRANSPORT_CELLULAR,
+                "vpn" to NetworkCapabilities.TRANSPORT_VPN, "ethernet" to NetworkCapabilities.TRANSPORT_ETHERNET)
+                .filter { caps.hasTransport(it.second) }.joinToString("+") { it.first }
+            DebugLog.log("net", "$network is $transports, validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)}, " +
+                "metered=${!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}")
         }
     }
 
     private fun networkChanged(online: Boolean) {
+        DebugLog.log("net", "network ${if (online) "came back" else "gone"}; told the page")
         webView.setNetworkAvailable(online)
         // Same hook as the toolbar icon: re-check the hub now instead of at the page's next timer.
         if (online) webView.evaluateJavascript("window.harmonyCheckConnection && window.harmonyCheckConnection()", null)
@@ -108,10 +126,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        DebugLog.log("app", "screen in front")
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
     }
 
     override fun onStop() {
+        DebugLog.log("app", "screen left")
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         networkTracker.reset()
         super.onStop()
@@ -119,6 +139,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLog.init(this)
+        DebugLog.log("app", "opened")
         setContentView(R.layout.activity_main)
         // Only takes effect while this Activity is actually in the
         // foreground — Android drops it automatically the moment you
@@ -201,6 +223,20 @@ class MainActivity : AppCompatActivity() {
             // hooks, which look at the page itself and ignore sub-resources.
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (url != failedUrl) loadFailed = false
+                DebugLog.log("page", "started ${DebugLog.scrub(url)} (+${sinceLoad()} ms)")
+                injectTracer(view)
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                DebugLog.log("page", "SSL error ${error.primaryError} for ${DebugLog.scrub(error.url)}")
+                handler.cancel()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // Without an answer here Android kills the app; with one, the screen can start over.
+                DebugLog.log("page", "the web view's process ${if (detail.didCrash()) "crashed" else "was stopped by Android (memory)"}")
+                runOnUiThread { recreate() }   // a dead web view cannot be reused
+                return true
             }
 
             override fun onReceivedError(
@@ -208,6 +244,8 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest,
                 error: WebResourceError
             ) {
+                DebugLog.log("page", "ERROR ${if (request.isForMainFrame) "loading the page" else "on a request"} ${request.method} ${DebugLog.scrub(request.url.toString())}: " +
+                    "${webErrorName(error.errorCode)} (${error.errorCode}) ${error.description} (+${sinceLoad()} ms)")
                 if (request.isForMainFrame) showError(request.url.toString(), getString(R.string.error_unreachable, hubLabel()))
             }
 
@@ -216,14 +254,17 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest,
                 errorResponse: WebResourceResponse
             ) {
-                if (!request.isForMainFrame) return
                 val code = errorResponse.statusCode
+                DebugLog.log("page", "HTTP $code for ${request.method} ${DebugLog.scrub(request.url.toString())}${if (request.isForMainFrame) " (the page itself)" else ""}")
+                if (!request.isForMainFrame) return
                 // A hub that predates the new UI has no /go/ page.
                 val message = if (code == 404) R.string.error_no_ui else R.string.error_http
                 showError(request.url.toString(), getString(message, hubLabel(), code))
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                DebugLog.log("page", "finished ${DebugLog.scrub(url)} (+${sinceLoad()} ms)${if (loadFailed) ", but it had failed" else ""}")
+                injectTracer(view)
                 if (!loadFailed) hideError()
                 // Save the pairing cookie to disk so a lock-screen button can use it
                 // even after this app's process has been stopped.
@@ -237,6 +278,12 @@ class MainActivity : AppCompatActivity() {
         // (delete device, delete activity, discard draft, restore
         // backup, reboot), so without this they're all dead buttons here.
         webView.webChromeClient = object : WebChromeClient() {
+            // The page's own console (its errors, and the request tracer's lines), only while logging.
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (DebugLog.enabled) DebugLog.log("console", "${message.messageLevel().name.lowercase()}: ${message.message()} (${message.sourceId().substringAfterLast('/')}:${message.lineNumber()})")
+                return true
+            }
+
             override fun onJsAlert(
                 view: WebView,
                 url: String,
@@ -333,6 +380,7 @@ class MainActivity : AppCompatActivity() {
         /** "connecting", "online" or "offline": the icon on the right of the toolbar. */
         @JavascriptInterface
         fun setConnection(state: String) {
+            DebugLog.log("page", "connection icon: $state (+${sinceLoad()} ms since the page was asked for)")
             runOnUiThread { showConnection(state) }
         }
 
@@ -347,7 +395,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun hubLabel(): String = HubAddress.label(prefs.getString(KEY_HUB_URL, null))
 
+    private var loadAskedAt = SystemClock.elapsedRealtime()
+    private fun sinceLoad() = SystemClock.elapsedRealtime() - loadAskedAt
+
+    /**
+     * While debug logging is on: wraps the page's fetch and XMLHttpRequest so each call to the hub
+     * logs how long it took and how it ended. The page's heartbeat is one of them, so a slow or
+     * failing one shows here. Idempotent; runs again on each page because a page load clears it.
+     */
+    private fun injectTracer(view: WebView) {
+        if (!DebugLog.enabled) return
+        view.evaluateJavascript(TRACER_JS, null)
+    }
+
+    private fun webErrorName(code: Int) = when (code) {
+        WebViewClient.ERROR_HOST_LOOKUP -> "host lookup failed"
+        WebViewClient.ERROR_CONNECT -> "could not connect"
+        WebViewClient.ERROR_TIMEOUT -> "timed out"
+        WebViewClient.ERROR_IO -> "read/write error"
+        WebViewClient.ERROR_UNSUPPORTED_SCHEME -> "unsupported scheme"
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "SSL handshake failed"
+        WebViewClient.ERROR_TOO_MANY_REQUESTS -> "too many requests"
+        WebViewClient.ERROR_BAD_URL -> "bad address"
+        else -> "web error"
+    }
+
     private fun load(url: String) {
+        loadAskedAt = SystemClock.elapsedRealtime()
+        DebugLog.log("page", "load asked for ${DebugLog.scrub(HubAddress.entryUrl(url))}")
         loadFailed = false
         failedUrl = null
         supportActionBar?.show()   // the page hides it on remotes; a fresh load starts on a list
@@ -408,6 +483,7 @@ class MainActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 val url = HubAddress.normalize(typed)
+                DebugLog.log("app", "hub address changed to ${HubAddress.label(url)}")
                 // A different hub has a different name; the page reports it once loaded.
                 val editor = prefs.edit().putString(KEY_HUB_URL, url)
                 if (url != existing) editor.remove(KEY_HUB_NAME)
@@ -496,5 +572,36 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_HUB_NAME = "hub_name"
         private const val MENU_CONNECTION = 1
         private const val MENU_SETTINGS = 2
+
+        private val TRACER_JS = """
+            (function () {
+              if (window.__hhTrace) return; window.__hhTrace = true;
+              var path = function (u) { try { var a = new URL(u, location.href); return a.pathname; } catch (e) { return String(u).split('?')[0]; } };
+              var slow = 2000;
+              var note = function (kind, method, u, started, outcome) {
+                var ms = Math.round(performance.now() - started);
+                (ms >= slow || /FAIL|status [^2]/.test(outcome) ? console.warn : console.debug)('[' + kind + '] ' + method + ' ' + path(u) + ' -> ' + outcome + ' in ' + ms + ' ms');
+              };
+              if (window.fetch) {
+                var f = window.fetch;
+                window.fetch = function (input, init) {
+                  var t = performance.now(), u = (input && input.url) || input, m = (init && init.method) || (input && input.method) || 'GET';
+                  return f.apply(this, arguments).then(function (r) { note('fetch', m, u, t, 'status ' + r.status); return r; },
+                    function (e) { note('fetch', m, u, t, 'FAILED ' + e); throw e; });
+                };
+              }
+              var open = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function (m, u) {
+                var t = performance.now(), self = this;
+                this.addEventListener('loadend', function () { note('xhr', m, u, t, self.status ? 'status ' + self.status : 'FAILED (no answer)'); });
+                return open.apply(this, arguments);
+              };
+              window.addEventListener('online', function () { console.debug('[page] browser says online'); });
+              window.addEventListener('offline', function () { console.warn('[page] browser says offline'); });
+              window.addEventListener('error', function (e) { console.warn('[page] script error: ' + e.message + ' at ' + String(e.filename).split('/').pop() + ':' + e.lineno + ':' + e.colno + (e.error && e.error.stack ? ' | ' + e.error.stack : '')); });
+              window.addEventListener('unhandledrejection', function (e) { var r = e.reason; console.warn('[page] unhandled promise error: ' + (r && r.stack ? r.stack : r)); });
+              console.debug('[page] tracer on; navigator.onLine=' + navigator.onLine);
+            })();
+        """.trimIndent()
     }
 }

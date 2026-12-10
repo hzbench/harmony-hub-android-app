@@ -42,6 +42,17 @@
             android:screenOrientation="portrait"
             tools:ignore="DiscouragedApi,SourceLockedOrientationActivity" />
 
+        <!-- Lets Settings > Troubleshooting send the debug log (res/xml/file_paths.xml: that folder only). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".LockScreenReceiver"
             android:exported="false" />

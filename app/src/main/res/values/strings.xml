@@ -60,4 +60,14 @@
     <string name="update_notification_title">Hub Remote update available</string>
     <string name="update_hub_available">hub software %1$s</string>
     <string name="update_app_available">app %1$s</string>
+    <string name="debug_heading">Troubleshooting</string>
+    <string name="debug_logging">Debug logging</string>
+    <string name="debug_explain">Records how the app connects to the hub (timings, errors, the phone’s network) so a connection problem can be explained. It stays on this phone until you send it. It never includes the pairing cookie.</string>
+    <string name="debug_test">Run connection test</string>
+    <string name="debug_share">Send log</string>
+    <string name="debug_refresh">Refresh</string>
+    <string name="debug_clear">Clear</string>
+    <string name="debug_latest">Latest entries:</string>
+    <string name="debug_empty">Nothing has been logged yet.</string>
+    <string name="debug_subject">Hub Remote debug log</string>
 </resources>
