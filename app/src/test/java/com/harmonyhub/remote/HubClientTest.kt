@@ -27,6 +27,7 @@ internal class TinyServer(private val respond: (method: String, path: String, he
                     val length = headers["content-length"]?.toInt() ?: 0
                     val body = CharArray(length).also { buf -> input.read(buf, 0, length) }.concatToString()
                     val (status, reply) = respond(method, path, headers, body)
+                    if (status == DROP) return@use   // hang up without answering
                     val bytes = reply.toByteArray()
                     it.getOutputStream().write("HTTP/1.1 $status X\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray() + bytes)
                 }
@@ -37,6 +38,7 @@ internal class TinyServer(private val respond: (method: String, path: String, he
     }.apply { isDaemon = true; start() }
     // Waits for the accept loop to end, so a request sent right after stop() finds nothing listening (not a half-closed server).
     fun stop() { socket.close(); thread.join(2000) }
+    companion object { const val DROP = 0 }
 }
 
 class HubClientTest {
@@ -47,6 +49,7 @@ class HubClientTest {
     private var sessionBody = """{"ok":true,"role":"owner","csrf":"token-123"}"""
     private var sendStatus = 202
     private var sessionDelayMs = 0L
+    private var sessionDrops = 0   // how many session requests are hung up on before one is answered
     private val button = LockButton("volumeup", "Volume up", "1", "VolumeUp", "ir")
 
     @Before fun start() {
@@ -54,7 +57,8 @@ class HubClientTest {
             seen.add(Triple(method, path, headers))
             if (sessionDelayMs > 0) Thread.sleep(sessionDelayMs)
             bodies.add(body)
-            if (path == "/api/v1/session") sessionStatus to sessionBody else sendStatus to """{"id":"op1"}"""
+            if (path == "/api/v1/session" && sessionDrops > 0) { sessionDrops--; TinyServer.DROP to "" }
+            else if (path == "/api/v1/session") sessionStatus to sessionBody else sendStatus to """{"id":"op1"}"""
         }
     }
 
@@ -121,6 +125,26 @@ class HubClientTest {
     @Test fun anUnexpectedReplyIsAFailure() {
         sessionBody = "<html>nope</html>"
         assertEquals("The hub sent something unexpected.", (HubClient(url(), null).press(button) as HubClient.Result.Failed).message)
+    }
+
+    // The JDK's HttpURLConnection resends a GET once by itself when the server hangs up, so one
+    // attempt by HubClient is two requests here: two drops fail the first attempt, four fail both.
+    @Test fun aFailedSessionReadIsTriedAgainOnce() {
+        sessionDrops = 2
+        assertEquals(HubClient.Result.Sent, HubClient(url(), "harmony=a").press(button))
+        assertEquals(listOf("GET", "GET", "GET", "POST"), seen.map { it.first })
+    }
+
+    @Test fun aSessionReadThatFailsTwiceGivesUpAndSendsNothing() {
+        sessionDrops = 100
+        assertEquals("Couldn't reach the hub.", (HubClient(url(), "harmony=a").press(button) as HubClient.Result.Failed).message)
+        assertEquals(List(4) { "GET" }, seen.map { it.first })
+    }
+
+    @Test fun aCommandThatGetsNoAnswerIsNeverSentAgain() {
+        sendStatus = TinyServer.DROP
+        assertEquals("Couldn't reach the hub.", (HubClient(url(), "harmony=a").press(button) as HubClient.Result.Failed).message)
+        assertEquals(listOf("GET", "POST"), seen.map { it.first })
     }
 
     @Test fun addsTheTrailingSlashItNeeds() {
