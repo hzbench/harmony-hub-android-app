@@ -168,6 +168,14 @@ calls `window.harmonyHardwareVolume('up' | 'down')` in the page via
 — background/locked-screen capture was deliberately not pursued (would
 need a foreground service and/or an Accessibility Service permission).
 
+## Screen on
+
+The app keeps the phone's screen on only while a remote is shown (when the page hides the
+toolbar), and lets go after 5 minutes without a touch or key; the phone's own screen timeout
+applies from then, and everywhere else. The next touch or key, or coming back to the app, starts
+the 5 minutes again. The rule is in `ScreenOn`. (A hub software update in Settings keeps the
+screen on separately.)
+
 ## Lock-screen buttons
 
 While an activity is on, the app keeps a notification with **Volume down**, **Play** and

@@ -75,17 +75,25 @@ class MainActivity : AppCompatActivity() {
 
     // Gives up on a load the hub doesn't answer and tries again, while this screen is in front.
     private val watchdog: LoadWatchdog = LoadWatchdog(
-        object : LoadWatchdog.Timer {
-            private val handler = Handler(Looper.getMainLooper())
-            override fun start(delayMs: Long, action: () -> Unit) {
-                cancel()
-                handler.postDelayed(action, delayMs)
-            }
-            override fun cancel() = handler.removeCallbacksAndMessages(null)
-        },
+        handlerTimer(),
         onTimeout = { answered -> loadTimedOut(answered) },
         onRetry = { prefs.getString(KEY_HUB_URL, null)?.let { load(it, quiet = true) } }
     )
+
+    // Keeps the screen on while a remote is shown and in use.
+    private val screenOn = ScreenOn(handlerTimer()) { keepOn ->
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun handlerTimer() = object : LoadWatchdog.Timer {
+        private val handler = Handler(Looper.getMainLooper())
+        override fun start(delayMs: Long, action: () -> Unit) {
+            cancel()
+            handler.postDelayed(action, delayMs)
+        }
+        override fun cancel() = handler.removeCallbacksAndMessages(null)
+    }
 
     // Android 13+ asks before an app may show notifications; the lock-screen buttons are one.
     private val notificationPermission =
@@ -145,11 +153,13 @@ class MainActivity : AppCompatActivity() {
         DebugLog.log("app", "screen in front")
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         watchdog.foreground()
+        screenOn.foreground()
     }
 
     override fun onStop() {
         DebugLog.log("app", "screen left")
         watchdog.background()
+        screenOn.background()
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         networkTracker.reset()
         super.onStop()
@@ -160,10 +170,6 @@ class MainActivity : AppCompatActivity() {
         DebugLog.init(this)
         DebugLog.log("app", "opened")
         setContentView(R.layout.activity_main)
-        // Only takes effect while this Activity is actually in the
-        // foreground — Android drops it automatically the moment you
-        // leave the screen, so normal screen-off timeout resumes then.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
@@ -241,6 +247,7 @@ class MainActivity : AppCompatActivity() {
             // hooks, which look at the page itself and ignore sub-resources.
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (url != failedUrl) loadFailed = false
+                screenOn.remoteShown(false)   // a new page says for itself if it is a remote
                 DebugLog.log("page", "started ${DebugLog.scrub(url)} (+${sinceLoad()} ms)")
                 injectTracer(view)
                 checkForAnswer()
@@ -398,7 +405,10 @@ class MainActivity : AppCompatActivity() {
         /** Remotes hide the toolbar (the page's own header takes over); everything else shows it. */
         @JavascriptInterface
         fun setToolbarVisible(visible: Boolean) {
-            runOnUiThread { if (visible) supportActionBar?.show() else supportActionBar?.hide() }
+            runOnUiThread {
+                if (visible) supportActionBar?.show() else supportActionBar?.hide()
+                screenOn.remoteShown(!visible)
+            }
         }
 
         /** "connecting", "online" or "offline": the icon on the right of the toolbar. */
@@ -451,6 +461,7 @@ class MainActivity : AppCompatActivity() {
         loadFailed = false
         failedUrl = null
         supportActionBar?.show()   // the page hides it on remotes; a fresh load starts on a list
+        screenOn.remoteShown(false)
         if (!quiet) {
             connectionState?.let { showConnection("connecting") }   // not "online" until the page says so
             showLoading()
@@ -489,6 +500,7 @@ class MainActivity : AppCompatActivity() {
     private fun showError(url: String, message: String, retry: Boolean) {
         loadFailed = true
         watchdog.failed(retry)
+        screenOn.remoteShown(false)
         connectionState?.let { showConnection("offline") }
         failedUrl = url
         errorMessage.text = message
@@ -587,6 +599,12 @@ class MainActivity : AppCompatActivity() {
         item.title = getString(label)
         item.contentDescription = getString(label)
         item.isVisible = true
+    }
+
+    /** Every touch and key on this screen comes through here, the volume keys included. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        screenOn.interaction()
     }
 
     /**
