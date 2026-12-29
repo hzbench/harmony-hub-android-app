@@ -144,6 +144,12 @@ as a hub without the `/go/` UI, which gets its own "update the hub"
 message); failed sub-resources are ignored. It clears when a page loads
 successfully.
 
+A hub that doesn't answer within 8 seconds counts as off the network (once it
+answers, the rest of the page gets 30 seconds). While the screen is in front the
+app then loads the page again every 5 seconds, behind the error screen; it stops
+when the screen is left and tries at once on return. HTTP errors are not retried.
+The timing is in `LoadWatchdog`.
+
 ## Cleartext HTTP
 
 The hub serves plain HTTP by design (no TLS — see the main repo's

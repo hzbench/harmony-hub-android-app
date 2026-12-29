@@ -16,6 +16,8 @@ import android.os.SystemClock
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.Menu
@@ -70,6 +72,20 @@ class MainActivity : AppCompatActivity() {
     // or when we start a load ourselves.
     private var loadFailed = false
     private var failedUrl: String? = null
+
+    // Gives up on a load the hub doesn't answer and tries again, while this screen is in front.
+    private val watchdog: LoadWatchdog = LoadWatchdog(
+        object : LoadWatchdog.Timer {
+            private val handler = Handler(Looper.getMainLooper())
+            override fun start(delayMs: Long, action: () -> Unit) {
+                cancel()
+                handler.postDelayed(action, delayMs)
+            }
+            override fun cancel() = handler.removeCallbacksAndMessages(null)
+        },
+        onTimeout = { answered -> loadTimedOut(answered) },
+        onRetry = { prefs.getString(KEY_HUB_URL, null)?.let { load(it, quiet = true) } }
+    )
 
     // Android 13+ asks before an app may show notifications; the lock-screen buttons are one.
     private val notificationPermission =
@@ -128,10 +144,12 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         DebugLog.log("app", "screen in front")
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        watchdog.foreground()
     }
 
     override fun onStop() {
         DebugLog.log("app", "screen left")
+        watchdog.background()
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         networkTracker.reset()
         super.onStop()
@@ -225,7 +243,10 @@ class MainActivity : AppCompatActivity() {
                 if (url != failedUrl) loadFailed = false
                 DebugLog.log("page", "started ${DebugLog.scrub(url)} (+${sinceLoad()} ms)")
                 injectTracer(view)
+                checkForAnswer()
             }
+
+            override fun onPageCommitVisible(view: WebView, url: String) = checkForAnswer()
 
             override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
                 DebugLog.log("page", "SSL error ${error.primaryError} for ${DebugLog.scrub(error.url)}")
@@ -246,7 +267,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 DebugLog.log("page", "ERROR ${if (request.isForMainFrame) "loading the page" else "on a request"} ${request.method} ${DebugLog.scrub(request.url.toString())}: " +
                     "${webErrorName(error.errorCode)} (${error.errorCode}) ${error.description} (+${sinceLoad()} ms)")
-                if (request.isForMainFrame) showError(request.url.toString(), getString(R.string.error_unreachable, hubLabel()))
+                if (request.isForMainFrame) showError(request.url.toString(), getString(R.string.error_unreachable, hubLabel()), retry = true)
             }
 
             override fun onReceivedHttpError(
@@ -259,13 +280,14 @@ class MainActivity : AppCompatActivity() {
                 if (!request.isForMainFrame) return
                 // A hub that predates the new UI has no /go/ page.
                 val message = if (code == 404) R.string.error_no_ui else R.string.error_http
-                showError(request.url.toString(), getString(message, hubLabel(), code))
+                showError(request.url.toString(), getString(message, hubLabel(), code), retry = false)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 DebugLog.log("page", "finished ${DebugLog.scrub(url)} (+${sinceLoad()} ms)${if (loadFailed) ", but it had failed" else ""}")
                 injectTracer(view)
-                if (!loadFailed) hideError()
+                // Also called for a load that was cancelled, by a timeout or by a newer load.
+                if (!loadFailed) ifNewPage { attempt -> if (watchdog.finished(attempt)) hideError() }
                 // Save the pairing cookie to disk so a lock-screen button can use it
                 // even after this app's process has been stopped.
                 CookieManager.getInstance().flush()
@@ -278,6 +300,8 @@ class MainActivity : AppCompatActivity() {
         // (delete device, delete activity, discard draft, restore
         // backup, reboot), so without this they're all dead buttons here.
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) = checkForAnswer()
+
             // The page's own console (its errors, and the request tracer's lines), only while logging.
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 if (DebugLog.enabled) DebugLog.log("console", "${message.messageLevel().name.lowercase()}: ${message.message()} (${message.sourceId().substringAfterLast('/')}:${message.lineNumber()})")
@@ -420,15 +444,38 @@ class MainActivity : AppCompatActivity() {
         else -> "web error"
     }
 
-    private fun load(url: String) {
+    /** [quiet]: an automatic retry, which leaves the error screen and its buttons up until the page is there. */
+    private fun load(url: String, quiet: Boolean = false) {
         loadAskedAt = SystemClock.elapsedRealtime()
         DebugLog.log("page", "load asked for ${DebugLog.scrub(HubAddress.entryUrl(url))}")
         loadFailed = false
         failedUrl = null
         supportActionBar?.show()   // the page hides it on remotes; a fresh load starts on a list
-        connectionState?.let { showConnection("connecting") }   // not "online" until the page says so
-        showLoading()
+        if (!quiet) {
+            connectionState?.let { showConnection("connecting") }   // not "online" until the page says so
+            showLoading()
+        }
+        watchdog.started()
+        webView.evaluateJavascript(LoadWatchdog.MARK_OLD_JS, null)
         webView.loadUrl(HubAddress.entryUrl(url))
+    }
+
+    /** Runs [action] if the WebView now holds a page from the hub, not what the last load() was to replace. */
+    private fun ifNewPage(action: (Int) -> Unit) {
+        val attempt = watchdog.attempt
+        webView.evaluateJavascript(LoadWatchdog.IS_NEW_JS) { isNew -> if (isNew == "true") action(attempt) }
+    }
+
+    /** Which WebView callback comes first after the hub's answer differs between versions, so several ask. */
+    private fun checkForAnswer() {
+        if (watchdog.awaitingAnswer) ifNewPage { attempt -> watchdog.answered(attempt) }
+    }
+
+    private fun loadTimedOut(answered: Boolean) {
+        DebugLog.log("page", "gave up: ${if (answered) "the page did not finish" else "no answer"} (+${sinceLoad()} ms)")
+        val message = if (answered) R.string.error_slow else R.string.error_unreachable
+        showError(HubAddress.entryUrl(prefs.getString(KEY_HUB_URL, null).orEmpty()), getString(message, hubLabel()), retry = true)
+        webView.stopLoading()
     }
 
     private fun showLoading() {
@@ -438,8 +485,10 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.INVISIBLE
     }
 
-    private fun showError(url: String, message: String) {
+    /** [retry]: keep trying by itself; not for an error the hub itself answered with. */
+    private fun showError(url: String, message: String, retry: Boolean) {
         loadFailed = true
+        watchdog.failed(retry)
         connectionState?.let { showConnection("offline") }
         failedUrl = url
         errorMessage.text = message
