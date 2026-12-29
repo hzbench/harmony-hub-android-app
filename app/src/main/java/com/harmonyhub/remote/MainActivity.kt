@@ -14,6 +14,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.os.SystemClock
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -52,9 +53,8 @@ import androidx.appcompat.widget.Toolbar
  * go.js, go.css), which link into the original pages at the root for pairing,
  * device setup and settings. This wrapper adds exactly one native capability
  * on top of it: hardware volume-key capture while this screen is in the
- * foreground, forwarded into the page's own command pipeline via
- * window.harmonyHardwareVolume() (defined in go.js, and still in app.js for
- * the original pages). See PLAN.md's "Spec: minimal WebView wrapper with
+ * foreground, forwarded into the page's own command pipeline via its volume
+ * hooks (see [VolumeKeys]). See PLAN.md's "Spec: minimal WebView wrapper with
  * volume-key control" for the full design.
  */
 class MainActivity : AppCompatActivity() {
@@ -85,6 +85,12 @@ class MainActivity : AppCompatActivity() {
         if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
+
+    // Volume keys go to the page; to the phone's own volume when the page has no target for them.
+    private val volumeKeys = VolumeKeys(
+        page = { script, reply -> webView.evaluateJavascript(script) { reply(it) } },
+        phone = ::stepPhoneVolume
+    )
 
     private fun handlerTimer() = object : LoadWatchdog.Timer {
         private val handler = Handler(Looper.getMainLooper())
@@ -154,6 +160,17 @@ class MainActivity : AppCompatActivity() {
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         watchdog.foreground()
         screenOn.foreground()
+    }
+
+    // A key let go while something else has focus is never reported here, so end holds now.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) volumeKeys.releaseAll()
+    }
+
+    override fun onPause() {
+        volumeKeys.releaseAll()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -608,28 +625,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Foreground-only hardware volume-key capture. Consumed here so the
-     * phone's own media volume never changes while this screen is open;
-     * forwarded into the page's existing command pipeline. Only fires
+     * Foreground-only hardware volume-key capture. Consumed here and handed to
+     * [VolumeKeys], which forwards it into the page's existing command pipeline
+     * (or steps the phone's volume when the page has no target). Only fires
      * while this Activity is on screen — that's the chosen scope, not an
      * accident (see PLAN.md: background/locked capture was explicitly
      * not pursued, as it would need a foreground service and/or an
      * Accessibility Service permission).
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val direction = when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP -> "up"
-            KeyEvent.KEYCODE_VOLUME_DOWN -> "down"
-            else -> null
+        val direction = volumeDirection(keyCode) ?: return super.onKeyDown(keyCode, event)
+        volumeKeys.keyDown(direction, event.repeatCount)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val direction = volumeDirection(keyCode) ?: return super.onKeyUp(keyCode, event)
+        volumeKeys.keyUp(direction)
+        return true
+    }
+
+    private fun volumeDirection(keyCode: Int) = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP -> VolumeKeys.Direction.UP
+        KeyEvent.KEYCODE_VOLUME_DOWN -> VolumeKeys.Direction.DOWN
+        else -> null
+    }
+
+    /** What the key would have done had the app not taken it, with Android's volume slider. */
+    private fun stepPhoneVolume(direction: VolumeKeys.Direction) {
+        val step = if (direction == VolumeKeys.Direction.UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        try {
+            getSystemService(AudioManager::class.java).adjustVolume(step, AudioManager.FLAG_SHOW_UI)
+        } catch (e: SecurityException) {
+            // Some phones refuse a step that would change Do Not Disturb.
+            DebugLog.log("app", "the phone's volume could not be changed: ${e.message}")
         }
-        if (direction != null) {
-            webView.evaluateJavascript(
-                "window.harmonyHardwareVolume && window.harmonyHardwareVolume('$direction');",
-                null
-            )
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
     }
 
     companion object {
