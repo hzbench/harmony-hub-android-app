@@ -13,11 +13,18 @@ class ScreenOn(
     private var inFront = false
     private var remote = false
     private var idle = false
+    private var busy = false
     private var keepOn = false
 
     /** The page showed a remote, or left it. Not a touch: saying it again gives no more time. */
     fun remoteShown(shown: Boolean) {
         remote = shown
+        update()
+    }
+
+    /** The page is uploading a hub update: keep the screen on however long it takes. */
+    fun pageBusy(now: Boolean) {
+        busy = now
         update()
     }
 
@@ -46,7 +53,7 @@ class ScreenOn(
     }
 
     private fun update() {
-        val next = inFront && remote && !idle
+        val next = inFront && (busy || remote && !idle)
         if (next == keepOn) return
         keepOn = next
         onChange(next)

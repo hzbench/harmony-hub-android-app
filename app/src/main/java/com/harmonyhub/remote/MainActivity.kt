@@ -265,6 +265,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (url != failedUrl) loadFailed = false
                 screenOn.remoteShown(false)   // a new page says for itself if it is a remote
+                screenOn.pageBusy(false)
                 DebugLog.log("page", "started ${DebugLog.scrub(url)} (+${sinceLoad()} ms)")
                 injectTracer(view)
                 checkForAnswer()
@@ -304,7 +305,8 @@ class MainActivity : AppCompatActivity() {
                 if (!request.isForMainFrame) return
                 // A hub that predates the new UI has no /go/ page.
                 val message = if (code == 404) R.string.error_no_ui else R.string.error_http
-                showError(request.url.toString(), getString(message, hubLabel(), code), retry = false)
+                // 503 is the hub saying it is busy, which passes.
+                showError(request.url.toString(), getString(message, hubLabel(), code), retry = code == 503)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -428,6 +430,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** The page is in the middle of something the screen going off could cut short (a hub update). */
+        @JavascriptInterface
+        fun setKeepScreenOn(busy: Boolean) {
+            runOnUiThread { screenOn.pageBusy(busy) }
+        }
+
         /** "connecting", "online" or "offline": the icon on the right of the toolbar. */
         @JavascriptInterface
         fun setConnection(state: String) {
@@ -515,6 +523,7 @@ class MainActivity : AppCompatActivity() {
 
     /** [retry]: keep trying by itself; not for an error the hub itself answered with. */
     private fun showError(url: String, message: String, retry: Boolean) {
+        volumeKeys.releaseAll()
         loadFailed = true
         watchdog.failed(retry)
         screenOn.remoteShown(false)
@@ -635,7 +644,8 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val direction = volumeDirection(keyCode) ?: return super.onKeyDown(keyCode, event)
-        volumeKeys.keyDown(direction, event.repeatCount)
+        // A page hidden behind the loading or error screen may belong to another hub.
+        if (webView.visibility == View.VISIBLE) volumeKeys.keyDown(direction, event.repeatCount)
         return true
     }
 

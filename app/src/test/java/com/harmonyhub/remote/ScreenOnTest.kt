@@ -72,6 +72,15 @@ class ScreenOnTest {
         assertNull(timer.delay)
     }
 
+    @Test fun aBusyPageKeepsTheScreenOnWithoutARemoteOrATouch() {
+        screen.foreground()
+        screen.pageBusy(true)
+        timer.fire()
+        assertEquals(listOf(true), changes)
+        screen.pageBusy(false)
+        assertEquals(listOf(true, false), changes)
+    }
+
     @Test fun nothingRunsInTheBackground() {
         screen.remoteShown(true)
         screen.interaction()

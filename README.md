@@ -147,7 +147,7 @@ successfully.
 A hub that doesn't answer within 8 seconds counts as off the network (once it
 answers, the rest of the page gets 30 seconds). While the screen is in front the
 app then loads the page again every 5 seconds, behind the error screen; it stops
-when the screen is left and tries at once on return. HTTP errors are not retried.
+when the screen is left and tries at once on return. Of the HTTP errors only 503 (busy) is retried.
 The timing is in `LoadWatchdog`.
 
 ## Cleartext HTTP
@@ -183,8 +183,7 @@ permission).
 The app keeps the phone's screen on only while a remote is shown (when the page hides the
 toolbar), and lets go after 5 minutes without a touch or key; the phone's own screen timeout
 applies from then, and everywhere else. The next touch or key, or coming back to the app, starts
-the 5 minutes again. The rule is in `ScreenOn`. (A hub software update in Settings keeps the
-screen on separately.)
+the 5 minutes again. The rule is in `ScreenOn`. (A hub software update keeps the screen on for as long as it runs.)
 
 ## Lock-screen buttons
 
