@@ -21,7 +21,12 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
     fun press(button: LockButton): Result {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         return try {
-            val session = request("GET", "api/v1/session", null, null, deadline)
+            // Reading the session changes nothing, so it gets one more try. The command never does.
+            val session = try {
+                request("GET", "api/v1/session", null, null, deadline)
+            } catch (e: java.io.IOException) {
+                request("GET", "api/v1/session", null, null, deadline)
+            }
             if (session.status != 200) return failed(session.status)
             val info = JSONObject(session.body)
             val role = info.optString("role")
@@ -70,7 +75,11 @@ class HubHttp(hubUrl: String, private val cookie: String?) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setRequestProperty("X-Harmony-CSRF", csrf ?: "")
-                connection.outputStream.use { it.write(body.toByteArray()) }
+                val bytes = body.toByteArray()
+                // Without this HttpURLConnection may send a POST a second time by itself when the
+                // hub hangs up unanswered. A streamed body can't be replayed.
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream

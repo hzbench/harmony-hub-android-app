@@ -16,7 +16,7 @@ volume-key hook, the `confirm()`/`alert()` dialogs, keep-screen-on and the
 - Android Studio (recommended — handles the Gradle wrapper, SDK, and JDK
   for you), or: JDK 17 + Android SDK command-line tools + Gradle 8.7.
 - The hub must serve the daily-use UI at `/go/` and its
-  `window.harmonyHardwareVolume` hook (`../control/payload/www/go.js`; the
+  volume hooks (see *Volume keys*; `../control/payload/www/go.js`, while the
   original pages at the root keep their own copy in `app.js`).
 
 ## Building and running
@@ -144,6 +144,12 @@ as a hub without the `/go/` UI, which gets its own "update the hub"
 message); failed sub-resources are ignored. It clears when a page loads
 successfully.
 
+A hub that doesn't answer within 8 seconds counts as off the network (once it
+answers, the rest of the page gets 30 seconds). While the screen is in front the
+app then loads the page again every 5 seconds, behind the error screen; it stops
+when the screen is left and tries at once on return. Of the HTTP errors only 503 (busy) is retried.
+The timing is in `LoadWatchdog`.
+
 ## Cleartext HTTP
 
 The hub serves plain HTTP by design (no TLS — see the main repo's
@@ -156,11 +162,28 @@ this to just that address — see the `TODO` comments in
 
 ## Volume keys
 
-`MainActivity.onKeyDown()` intercepts `KEYCODE_VOLUME_UP`/`_DOWN` and
-calls `window.harmonyHardwareVolume('up' | 'down')` in the page via
-`evaluateJavascript`. This only fires while the app is in the foreground
-— background/locked-screen capture was deliberately not pursued (would
-need a foreground service and/or an Accessibility Service permission).
+`MainActivity` takes `KEYCODE_VOLUME_UP`/`_DOWN` and hands them to the page through
+`evaluateJavascript`; the rule is in `VolumeKeys`.
+
+- When a key goes down it calls `window.harmonyVolumeDown('up' | 'down')`, and when it is let go
+  `window.harmonyVolumeUp('up' | 'down')`. The page does its own repeating while the key is held.
+  Losing focus (a dialog, the notification shade, leaving the app) also calls `harmonyVolumeUp`.
+- A hub without `harmonyVolumeDown` gets `window.harmonyHardwareVolume('up' | 'down')` on the
+  press and on each key repeat, as before.
+- If the hook called on the press returns `false`, the page has no volume target and the key
+  changes the phone's volume instead. Any other result leaves the phone's volume alone, as does a
+  page with none of these hooks.
+
+This only works while the app is in the foreground — background/locked-screen capture was
+deliberately not pursued (would need a foreground service and/or an Accessibility Service
+permission).
+
+## Screen on
+
+The app keeps the phone's screen on only while a remote is shown (when the page hides the
+toolbar), and lets go after 5 minutes without a touch or key; the phone's own screen timeout
+applies from then, and everywhere else. The next touch or key, or coming back to the app, starts
+the 5 minutes again. The rule is in `ScreenOn`. (A hub software update keeps the screen on for as long as it runs.)
 
 ## Lock-screen buttons
 
