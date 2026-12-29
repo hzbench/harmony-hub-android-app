@@ -154,11 +154,9 @@ The timing is in `LoadWatchdog`.
 
 The hub serves plain HTTP by design (no TLS — see the main repo's
 `docs/SECURITY.md`). Android blocks cleartext WebView traffic by default
-on API 28+, so this app currently sets `android:usesCleartextTraffic=
-"true"` as a blanket allowance. Once the hub's real IP is known, tighten
-this to just that address — see the `TODO` comments in
-`app/src/main/AndroidManifest.xml` and
-`app/src/main/res/xml/network_security_config.xml`.
+on API 28+, so this app sets `android:usesCleartextTraffic="true"`. The
+allowance covers the whole app rather than one address, because each user
+enters their own hub's address when the app runs.
 
 ## Volume keys
 

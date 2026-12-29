@@ -15,15 +15,6 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.HubRemote"
         android:usesCleartextTraffic="true">
-        <!--
-          TODO once the hub's DHCP-reserved LAN IP is known: this blanket
-          cleartext allowance can be narrowed. Fill in that IP in
-          res/xml/network_security_config.xml, then replace the
-          usesCleartextTraffic attribute above with:
-            android:networkSecurityConfig="@xml/network_security_config"
-          Scopes the plaintext-HTTP allowance to exactly the hub's address
-          instead of the whole app (see PLAN.md's least-privilege note).
-        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
