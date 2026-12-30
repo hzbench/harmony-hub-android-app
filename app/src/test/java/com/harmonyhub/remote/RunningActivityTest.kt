@@ -56,15 +56,72 @@ class RunningActivityTest {
         assertNull(RunningActivity.parse("""{"id":"$long","name":"A","buttons":[${button("play", "Play")}]}"""))
     }
 
-    @Test fun atMostFourButtons() {
+    @Test fun atMostFiveButtons() {
         val many = (1..6).joinToString(",") { button("k$it", "B$it") }
-        assertEquals(4, RunningActivity.parse("""{"id":"a","name":"A","buttons":[$many]}""")!!.buttons.size)
+        assertEquals(5, RunningActivity.parse("""{"id":"a","name":"A","buttons":[$many]}""")!!.buttons.size)
+    }
+
+    private fun running(vararg keys: String) =
+        RunningActivity("a", "A", keys.map { LockButton(it, it, "1", it, "ir") })
+
+    private fun collapsed(vararg keys: String) = running(*keys).let { r -> r.compactButtons().map { r.buttons[it].key } }
+
+    @Test fun okIsTheFifthButtonAndStaysLast() {
+        val keys = listOf("volumedown", "play", "volumeup", "mute", "ok")
+        val parsed = RunningActivity.parse("""{"id":"a","name":"A","buttons":[${keys.joinToString(",") { button(it, it) }}]}""")!!
+        assertEquals(keys, parsed.buttons.map { it.key })
+    }
+
+    @Test fun collapsedPutsOkBetweenTheVolumeButtons() {
+        val expected = listOf("volumedown", "ok", "volumeup")
+        assertEquals(expected, collapsed("volumedown", "play", "volumeup", "mute", "ok"))
+        assertEquals(expected, collapsed("volumedown", "play", "volumeup", "ok"))
+        assertEquals(expected, collapsed("volumedown", "volumeup", "ok"))
+    }
+
+    @Test fun collapsedWithoutOkIsUnchanged() {
+        assertEquals(listOf("volumedown", "play", "volumeup"), collapsed("volumedown", "play", "volumeup", "mute"))
+        assertEquals(listOf("volumedown", "play", "volumeup"), collapsed("volumedown", "play", "volumeup"))
+        assertEquals(listOf("volumedown", "volumeup", "mute"), collapsed("volumedown", "volumeup", "mute"))
+        assertEquals(listOf("play"), collapsed("play"))
+        // The order the hub sends.
+        assertEquals(listOf("play", "volumedown", "volumeup"), collapsed("play", "mute", "volumedown", "volumeup"))
+    }
+
+    @Test fun collapsedWithOkButNotBothVolumeButtons() {
+        assertEquals(listOf("play", "ok"), collapsed("play", "ok"))
+        assertEquals(listOf("volumedown", "play", "ok"), collapsed("volumedown", "play", "mute", "ok"))
     }
 
     @Test fun nameIsCleanedCappedAndFallsBackToTheId() {
         assertEquals("Den", RunningActivity.parse("""{"id":"a","name":"D\ten\n","buttons":[${button("play", "Play")}]}""")!!.name)
         assertEquals(RunningActivity.MAX_NAME, RunningActivity.parse("""{"id":"a","name":"${"x".repeat(200)}","buttons":[${button("play", "Play")}]}""")!!.name.length)
         assertEquals("a", RunningActivity.parse("""{"id":"a","name":"  ","buttons":[${button("play", "Play")}]}""")!!.name)
+    }
+
+    @Test fun theWidgetSaysWhenNothingIsRunning() {
+        assertEquals(WidgetState.NothingRunning, WidgetState.of(null))
+        assertEquals(WidgetState.NothingRunning, WidgetState.of(RunningActivity.parse("")))
+    }
+
+    private fun widget(vararg keys: String) = WidgetState.of(running(*keys)) as WidgetState.Running
+
+    @Test fun theWidgetShowsVolumeAndMuteInItsOwnOrder() {
+        val shown = widget("volumedown", "play", "volumeup", "mute", "ok")
+        assertEquals("A", shown.name)
+        assertEquals(listOf("volumedown", "mute", "volumeup"), shown.buttons.keys.toList())
+        assertEquals(listOf("volumedown", "mute", "volumeup"), shown.buttons.values.map { it.command })
+    }
+
+    @Test fun theWidgetLeavesOutWhatTheHubDoesNotOffer() {
+        assertEquals(listOf("volumedown", "volumeup"), widget("volumeup", "volumedown").buttons.keys.toList())
+        // Still running, so Stop is there even without a volume button.
+        assertEquals(emptyList<String>(), widget("play").buttons.keys.toList())
+    }
+
+    @Test fun aButtonIsFoundByItsKey() {
+        assertEquals("mute", running("play", "mute").button("mute")!!.command)
+        assertNull(running("play").button("mute"))
     }
 
     @Test fun roundTripsThroughJson() {

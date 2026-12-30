@@ -14,8 +14,11 @@ import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.os.SystemClock
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.Menu
@@ -34,6 +37,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.addCallback
 import android.net.Uri
@@ -41,6 +45,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import java.net.Inet4Address
+import java.net.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * Minimal WebView wrapper around the harmony-hub-control local web UI.
@@ -50,9 +58,8 @@ import androidx.appcompat.widget.Toolbar
  * go.js, go.css), which link into the original pages at the root for pairing,
  * device setup and settings. This wrapper adds exactly one native capability
  * on top of it: hardware volume-key capture while this screen is in the
- * foreground, forwarded into the page's own command pipeline via
- * window.harmonyHardwareVolume() (defined in go.js, and still in app.js for
- * the original pages). See PLAN.md's "Spec: minimal WebView wrapper with
+ * foreground, forwarded into the page's own command pipeline via its volume
+ * hooks (see [VolumeKeys]). See PLAN.md's "Spec: minimal WebView wrapper with
  * volume-key control" for the full design.
  */
 class MainActivity : AppCompatActivity() {
@@ -70,6 +77,34 @@ class MainActivity : AppCompatActivity() {
     // or when we start a load ourselves.
     private var loadFailed = false
     private var failedUrl: String? = null
+
+    // Gives up on a load the hub doesn't answer and tries again, while this screen is in front.
+    private val watchdog: LoadWatchdog = LoadWatchdog(
+        handlerTimer(),
+        onTimeout = { answered -> loadTimedOut(answered) },
+        onRetry = { prefs.getString(KEY_HUB_URL, null)?.let { load(it, quiet = true) } }
+    )
+
+    // Keeps the screen on while a remote is shown and in use.
+    private val screenOn = ScreenOn(handlerTimer()) { keepOn ->
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    // Volume keys go to the page; to the phone's own volume when the page has no target for them.
+    private val volumeKeys = VolumeKeys(
+        page = { script, reply -> webView.evaluateJavascript(script) { reply(it) } },
+        phone = ::stepPhoneVolume
+    )
+
+    private fun handlerTimer() = object : LoadWatchdog.Timer {
+        private val handler = Handler(Looper.getMainLooper())
+        override fun start(delayMs: Long, action: () -> Unit) {
+            cancel()
+            handler.postDelayed(action, delayMs)
+        }
+        override fun cancel() = handler.removeCallbacksAndMessages(null)
+    }
 
     // Android 13+ asks before an app may show notifications; the lock-screen buttons are one.
     private val notificationPermission =
@@ -128,10 +163,25 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         DebugLog.log("app", "screen in front")
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        watchdog.foreground()
+        screenOn.foreground()
+    }
+
+    // A key let go while something else has focus is never reported here, so end holds now.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) volumeKeys.releaseAll()
+    }
+
+    override fun onPause() {
+        volumeKeys.releaseAll()
+        super.onPause()
     }
 
     override fun onStop() {
         DebugLog.log("app", "screen left")
+        watchdog.background()
+        screenOn.background()
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         networkTracker.reset()
         super.onStop()
@@ -142,10 +192,7 @@ class MainActivity : AppCompatActivity() {
         DebugLog.init(this)
         DebugLog.log("app", "opened")
         setContentView(R.layout.activity_main)
-        // Only takes effect while this Activity is actually in the
-        // foreground — Android drops it automatically the moment you
-        // leave the screen, so normal screen-off timeout resumes then.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepClearOfSystemBars()
 
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
@@ -223,9 +270,14 @@ class MainActivity : AppCompatActivity() {
             // hooks, which look at the page itself and ignore sub-resources.
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (url != failedUrl) loadFailed = false
+                screenOn.remoteShown(false)   // a new page says for itself if it is a remote
+                screenOn.pageBusy(false)
                 DebugLog.log("page", "started ${DebugLog.scrub(url)} (+${sinceLoad()} ms)")
                 injectTracer(view)
+                checkForAnswer()
             }
+
+            override fun onPageCommitVisible(view: WebView, url: String) = checkForAnswer()
 
             override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
                 DebugLog.log("page", "SSL error ${error.primaryError} for ${DebugLog.scrub(error.url)}")
@@ -246,7 +298,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 DebugLog.log("page", "ERROR ${if (request.isForMainFrame) "loading the page" else "on a request"} ${request.method} ${DebugLog.scrub(request.url.toString())}: " +
                     "${webErrorName(error.errorCode)} (${error.errorCode}) ${error.description} (+${sinceLoad()} ms)")
-                if (request.isForMainFrame) showError(request.url.toString(), getString(R.string.error_unreachable, hubLabel()))
+                if (request.isForMainFrame) showError(request.url.toString(), getString(R.string.error_unreachable, hubLabel()), retry = true)
             }
 
             override fun onReceivedHttpError(
@@ -259,13 +311,15 @@ class MainActivity : AppCompatActivity() {
                 if (!request.isForMainFrame) return
                 // A hub that predates the new UI has no /go/ page.
                 val message = if (code == 404) R.string.error_no_ui else R.string.error_http
-                showError(request.url.toString(), getString(message, hubLabel(), code))
+                // 503 is the hub saying it is busy, which passes.
+                showError(request.url.toString(), getString(message, hubLabel(), code), retry = code == 503)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 DebugLog.log("page", "finished ${DebugLog.scrub(url)} (+${sinceLoad()} ms)${if (loadFailed) ", but it had failed" else ""}")
                 injectTracer(view)
-                if (!loadFailed) hideError()
+                // Also called for a load that was cancelled, by a timeout or by a newer load.
+                if (!loadFailed) ifNewPage { attempt -> if (watchdog.finished(attempt)) hideError() }
                 // Save the pairing cookie to disk so a lock-screen button can use it
                 // even after this app's process has been stopped.
                 CookieManager.getInstance().flush()
@@ -278,6 +332,8 @@ class MainActivity : AppCompatActivity() {
         // (delete device, delete activity, discard draft, restore
         // backup, reboot), so without this they're all dead buttons here.
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) = checkForAnswer()
+
             // The page's own console (its errors, and the request tracer's lines), only while logging.
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 if (DebugLog.enabled) DebugLog.log("console", "${message.messageLevel().name.lowercase()}: ${message.message()} (${message.sourceId().substringAfterLast('/')}:${message.lineNumber()})")
@@ -374,7 +430,16 @@ class MainActivity : AppCompatActivity() {
         /** Remotes hide the toolbar (the page's own header takes over); everything else shows it. */
         @JavascriptInterface
         fun setToolbarVisible(visible: Boolean) {
-            runOnUiThread { if (visible) supportActionBar?.show() else supportActionBar?.hide() }
+            runOnUiThread {
+                if (visible) supportActionBar?.show() else supportActionBar?.hide()
+                screenOn.remoteShown(!visible)
+            }
+        }
+
+        /** The page is in the middle of something the screen going off could cut short (a hub update). */
+        @JavascriptInterface
+        fun setKeepScreenOn(busy: Boolean) {
+            runOnUiThread { screenOn.pageBusy(busy) }
         }
 
         /** "connecting", "online" or "offline": the icon on the right of the toolbar. */
@@ -420,15 +485,39 @@ class MainActivity : AppCompatActivity() {
         else -> "web error"
     }
 
-    private fun load(url: String) {
+    /** [quiet]: an automatic retry, which leaves the error screen and its buttons up until the page is there. */
+    private fun load(url: String, quiet: Boolean = false) {
         loadAskedAt = SystemClock.elapsedRealtime()
         DebugLog.log("page", "load asked for ${DebugLog.scrub(HubAddress.entryUrl(url))}")
         loadFailed = false
         failedUrl = null
         supportActionBar?.show()   // the page hides it on remotes; a fresh load starts on a list
-        connectionState?.let { showConnection("connecting") }   // not "online" until the page says so
-        showLoading()
+        screenOn.remoteShown(false)
+        if (!quiet) {
+            connectionState?.let { showConnection("connecting") }   // not "online" until the page says so
+            showLoading()
+        }
+        watchdog.started()
+        webView.evaluateJavascript(LoadWatchdog.MARK_OLD_JS, null)
         webView.loadUrl(HubAddress.entryUrl(url))
+    }
+
+    /** Runs [action] if the WebView now holds a page from the hub, not what the last load() was to replace. */
+    private fun ifNewPage(action: (Int) -> Unit) {
+        val attempt = watchdog.attempt
+        webView.evaluateJavascript(LoadWatchdog.IS_NEW_JS) { isNew -> if (isNew == "true") action(attempt) }
+    }
+
+    /** Which WebView callback comes first after the hub's answer differs between versions, so several ask. */
+    private fun checkForAnswer() {
+        if (watchdog.awaitingAnswer) ifNewPage { attempt -> watchdog.answered(attempt) }
+    }
+
+    private fun loadTimedOut(answered: Boolean) {
+        DebugLog.log("page", "gave up: ${if (answered) "the page did not finish" else "no answer"} (+${sinceLoad()} ms)")
+        val message = if (answered) R.string.error_slow else R.string.error_unreachable
+        showError(HubAddress.entryUrl(prefs.getString(KEY_HUB_URL, null).orEmpty()), getString(message, hubLabel()), retry = true)
+        webView.stopLoading()
     }
 
     private fun showLoading() {
@@ -438,8 +527,12 @@ class MainActivity : AppCompatActivity() {
         webView.visibility = View.INVISIBLE
     }
 
-    private fun showError(url: String, message: String) {
+    /** [retry]: keep trying by itself; not for an error the hub itself answered with. */
+    private fun showError(url: String, message: String, retry: Boolean) {
+        volumeKeys.releaseAll()
         loadFailed = true
+        watchdog.failed(retry)
+        screenOn.remoteShown(false)
         connectionState?.let { showConnection("offline") }
         failedUrl = url
         errorMessage.text = message
@@ -469,13 +562,27 @@ class MainActivity : AppCompatActivity() {
             hint = getString(R.string.prompt_hub_address)
             setText(existing?.removePrefix("http://")?.removeSuffix("/") ?: "")
         }
+        val findStatus = TextView(this).apply {
+            val side = (4 * resources.displayMetrics.density).toInt()
+            setPadding(side, 0, side, 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val side = (20 * resources.displayMetrics.density).toInt()
+            setPadding(side, 0, side, 0)
+            addView(input)
+            addView(findStatus)
+        }
         // With no address saved there is nothing to go back to, so Cancel only appears when changing one.
         val canCancel = !existing.isNullOrBlank()
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.app_name)
             .setMessage(R.string.prompt_hub_address)
-            .setView(input)
+            .setView(form)
             .setCancelable(canCancel)
+            .setNeutralButton(R.string.button_find_hub, null)
             .setPositiveButton(R.string.button_save) { _, _ ->
                 val typed = input.text.toString().trim()
                 if (typed.isEmpty()) {
@@ -494,7 +601,75 @@ class MainActivity : AppCompatActivity() {
                 load(url)
             }
         if (canCancel) dialog.setNegativeButton(R.string.button_cancel, null)
-        dialog.show()
+        val shown = dialog.show()
+        // Set after show(), so that pressing it leaves the dialog open.
+        val find = shown.getButton(AlertDialog.BUTTON_NEUTRAL)
+        val closed = AtomicBoolean(false)
+        shown.setOnDismissListener { closed.set(true) }
+        find.setOnClickListener { findHub(input, findStatus, find, closed) }
+    }
+
+    /** "Find hub": searches the Wi-Fi and puts what it finds in the address field; Save is still the person's. */
+    private fun findHub(input: EditText, status: TextView, button: Button, closed: AtomicBoolean) {
+        fun say(message: Int) {
+            status.setText(message)
+            status.visibility = View.VISIBLE
+        }
+        val wifi = wifiAddress()
+        if (wifi == null) {
+            say(R.string.find_no_wifi)
+            return
+        }
+        val (network, own) = wifi
+        button.isEnabled = false
+        say(R.string.find_searching)
+        val before = input.text.toString()
+        thread(isDaemon = true) {
+            val hosts = HubFinder.subnetHosts(own)
+            // Over the Wi-Fi itself, even when the phone's default network is mobile data or a VPN. Some
+            // VPNs refuse that, so an empty result is tried once more the ordinary way.
+            val found = HubFinder.search(hosts, cancelled = { closed.get() }) { host ->
+                HubFinder.answers(host) { network.openConnection(it, Proxy.NO_PROXY) }
+            }.ifEmpty {
+                HubFinder.search(hosts, cancelled = { closed.get() }) { host -> HubFinder.answers(host) }
+            }.map { "$it:${HubFinder.PORT}" }
+            DebugLog.log("app", "find hub: ${found.size} found")
+            runOnUiThread {
+                if (closed.get() || isFinishing || isDestroyed) return@runOnUiThread
+                button.isEnabled = true
+                // Something typed during the search is not overwritten: the result is offered instead.
+                val untouched = input.text.toString() == before
+                when {
+                    found.isEmpty() -> say(R.string.find_none)
+                    found.size == 1 && untouched -> {
+                        input.setText(found[0])
+                        say(R.string.find_one)
+                    }
+                    else -> {
+                        say(R.string.find_several)
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.find_several)
+                            .setItems(found.toTypedArray()) { _, which -> input.setText(found[which]) }
+                            .setNegativeButton(R.string.button_cancel, null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** The Wi-Fi network and the phone's private IPv4 address on it, or null when there is none. */
+    private fun wifiAddress(): Pair<Network, String>? {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")   // the replacement is a callback; this is a one-off look
+        for (network in manager.allNetworks) {
+            val caps = manager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val address = manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
+                ?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+            if (address != null) return network to address
+        }
+        return null
     }
 
     // The connection icon. Hidden until the page first reports a state, so a hub running an
@@ -540,29 +715,49 @@ class MainActivity : AppCompatActivity() {
         item.isVisible = true
     }
 
+    /** Every touch and key on this screen comes through here, the volume keys included. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        screenOn.interaction()
+    }
+
     /**
-     * Foreground-only hardware volume-key capture. Consumed here so the
-     * phone's own media volume never changes while this screen is open;
-     * forwarded into the page's existing command pipeline. Only fires
+     * Foreground-only hardware volume-key capture. Consumed here and handed to
+     * [VolumeKeys], which forwards it into the page's existing command pipeline
+     * (or steps the phone's volume when the page has no target). Only fires
      * while this Activity is on screen — that's the chosen scope, not an
      * accident (see PLAN.md: background/locked capture was explicitly
      * not pursued, as it would need a foreground service and/or an
      * Accessibility Service permission).
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val direction = when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP -> "up"
-            KeyEvent.KEYCODE_VOLUME_DOWN -> "down"
-            else -> null
+        val direction = volumeDirection(keyCode) ?: return super.onKeyDown(keyCode, event)
+        // A page hidden behind the loading or error screen may belong to another hub.
+        if (webView.visibility == View.VISIBLE) volumeKeys.keyDown(direction, event.repeatCount)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val direction = volumeDirection(keyCode) ?: return super.onKeyUp(keyCode, event)
+        volumeKeys.keyUp(direction)
+        return true
+    }
+
+    private fun volumeDirection(keyCode: Int) = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP -> VolumeKeys.Direction.UP
+        KeyEvent.KEYCODE_VOLUME_DOWN -> VolumeKeys.Direction.DOWN
+        else -> null
+    }
+
+    /** What the key would have done had the app not taken it, with Android's volume slider. */
+    private fun stepPhoneVolume(direction: VolumeKeys.Direction) {
+        val step = if (direction == VolumeKeys.Direction.UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        try {
+            getSystemService(AudioManager::class.java).adjustVolume(step, AudioManager.FLAG_SHOW_UI)
+        } catch (e: SecurityException) {
+            // Some phones refuse a step that would change Do Not Disturb.
+            DebugLog.log("app", "the phone's volume could not be changed: ${e.message}")
         }
-        if (direction != null) {
-            webView.evaluateJavascript(
-                "window.harmonyHardwareVolume && window.harmonyHardwareVolume('$direction');",
-                null
-            )
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
     }
 
     companion object {
