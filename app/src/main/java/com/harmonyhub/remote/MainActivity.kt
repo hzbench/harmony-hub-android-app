@@ -622,18 +622,25 @@ class MainActivity : AppCompatActivity() {
         val (network, own) = wifi
         button.isEnabled = false
         say(R.string.find_searching)
+        val before = input.text.toString()
         thread(isDaemon = true) {
-            val found = HubFinder.search(HubFinder.subnetHosts(own), cancelled = { closed.get() }) { host ->
-                // Over the Wi-Fi itself, even when the phone's default network is mobile data or a VPN.
+            val hosts = HubFinder.subnetHosts(own)
+            // Over the Wi-Fi itself, even when the phone's default network is mobile data or a VPN. Some
+            // VPNs refuse that, so an empty result is tried once more the ordinary way.
+            val found = HubFinder.search(hosts, cancelled = { closed.get() }) { host ->
                 HubFinder.answers(host) { network.openConnection(it, Proxy.NO_PROXY) }
+            }.ifEmpty {
+                HubFinder.search(hosts, cancelled = { closed.get() }) { host -> HubFinder.answers(host) }
             }.map { "$it:${HubFinder.PORT}" }
             DebugLog.log("app", "find hub: ${found.size} found")
             runOnUiThread {
                 if (closed.get() || isFinishing || isDestroyed) return@runOnUiThread
                 button.isEnabled = true
-                when (found.size) {
-                    0 -> say(R.string.find_none)
-                    1 -> {
+                // Something typed during the search is not overwritten: the result is offered instead.
+                val untouched = input.text.toString() == before
+                when {
+                    found.isEmpty() -> say(R.string.find_none)
+                    found.size == 1 && untouched -> {
                         input.setText(found[0])
                         say(R.string.find_one)
                     }

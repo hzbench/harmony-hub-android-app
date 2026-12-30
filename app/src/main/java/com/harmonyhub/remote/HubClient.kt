@@ -25,15 +25,15 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
         send("api/v1/commands/send", activityId, JSONObject().put("deviceId", button.deviceId).put("command", button.command)
             .put("transport", button.transport).put("mode", "tap"))
 
-    /** Stops the activity [activityId]. Nothing is sent if the hub says something else (or nothing) is on. */
+    /** Stops the activity [activityId]. Sent only if the hub confirms that it is the one on. */
     fun stop(activityId: String): Result =
-        send("api/v1/activities/run", activityId, JSONObject().put("activityId", STOP_ID))
+        send("api/v1/activities/run", activityId, JSONObject().put("activityId", STOP_ID), mustConfirm = true)
 
     /**
      * The POST is sent at most once, whatever happens to its answer. All the calls share one budget,
      * so a button press never outlasts the ~10 s a broadcast is allowed.
      */
-    private fun send(path: String, activityId: String?, body: JSONObject): Result {
+    private fun send(path: String, activityId: String?, body: JSONObject, mustConfirm: Boolean = false): Result {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         return try {
             // Reading the session changes nothing, so it gets one more try. The command never does.
@@ -50,6 +50,8 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
             if (activityId != null) {
                 val current = currentActivity(deadline)
                 if (current != null && current != activityId) return Result.ActivityChanged
+                // Stop ends whatever is on, so "can't say" is not good enough for it.
+                if (current == null && mustConfirm) return Result.Failed("Can't tell what is on. Open the app to stop it.")
             }
             val sent = request("POST", path, body.toString(), info.optString("csrf"), deadline)
             if (sent.status in 200..299) Result.Sent else failed(sent.status)
@@ -61,7 +63,8 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
     }
 
     /**
-     * The id of the activity that is on ("" for none), or null if the hub can't say. It is asked
+     * The id of the activity that is on, or null if the hub can't say (which it does with an empty id,
+     * after a restart or a failed switch; after a Stop it reports "power-off"). It is asked
      * once, with only part of the time left, so a silent answer still leaves time for the command.
      */
     private fun currentActivity(deadline: Long): String? = try {
@@ -69,7 +72,7 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
         // Only a text counts: a missing or null id is no answer, not "nothing is on".
         val id = if (reply.status == 200) JSONObject(reply.body).opt("activityId") as? String else null
         // Cleaned the same way as the remembered id (RunningActivity.parse).
-        id?.filter { !it.isISOControl() }?.trim()
+        id?.filter { !it.isISOControl() }?.trim()?.takeIf { it.isNotEmpty() }
     } catch (e: java.io.IOException) {
         null
     } catch (e: org.json.JSONException) {
@@ -86,8 +89,9 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
     private fun request(method: String, path: String, body: String?, csrf: String?, deadline: Long, maxMs: Long = Long.MAX_VALUE): HubHttp.Reply {
         val left = (deadline - System.nanoTime()) / 1_000_000
         if (left <= 0) throw java.net.SocketTimeoutException("out of time")
-        // A capped request also leaves at least half of what is left. Never 0, which means no timeout.
-        val timeout = if (maxMs == Long.MAX_VALUE) left else minOf(maxMs, left / 2).coerceAtLeast(1)
+        // The timeout applies to connecting and to reading separately, so a quarter each leaves at least
+        // half of what is left after a capped request. Never 0, which means no timeout.
+        val timeout = if (maxMs == Long.MAX_VALUE) left else minOf(maxMs, left / 4).coerceAtLeast(1)
         return http.request(method, path, body, csrf, timeout)
     }
 

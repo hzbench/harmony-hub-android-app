@@ -84,6 +84,8 @@ class RunningActivityTest {
         assertEquals(listOf("volumedown", "play", "volumeup"), collapsed("volumedown", "play", "volumeup"))
         assertEquals(listOf("volumedown", "volumeup", "mute"), collapsed("volumedown", "volumeup", "mute"))
         assertEquals(listOf("play"), collapsed("play"))
+        // The order the hub sends.
+        assertEquals(listOf("play", "volumedown", "volumeup"), collapsed("play", "mute", "volumedown", "volumeup"))
     }
 
     @Test fun collapsedWithOkButNotBothVolumeButtons() {

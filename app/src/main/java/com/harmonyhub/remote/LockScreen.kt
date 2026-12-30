@@ -112,25 +112,25 @@ object LockScreen {
     }
 
     /** Presses button [index] of the remembered running activity. Blocking: call off the main thread. */
-    fun press(context: Context, index: Int, cookie: String?): HubClient.Result =
-        press(context, cookie) { it.buttons.getOrNull(index) }
+    fun press(context: Context, index: Int, cookie: String?, budgetMs: Long): HubClient.Result =
+        press(context, cookie, budgetMs) { it.buttons.getOrNull(index) }
 
     /** Presses the button called [key] (the widget's way to name one). Blocking, like the other. */
-    fun press(context: Context, key: String, cookie: String?): HubClient.Result =
-        press(context, cookie) { it.button(key) }
+    fun press(context: Context, key: String, cookie: String?, budgetMs: Long): HubClient.Result =
+        press(context, cookie, budgetMs) { it.button(key) }
 
-    private fun press(context: Context, cookie: String?, pick: (RunningActivity) -> LockButton?): HubClient.Result =
-        send(context, cookie) { hub, running ->
+    private fun press(context: Context, cookie: String?, budgetMs: Long, pick: (RunningActivity) -> LockButton?): HubClient.Result =
+        send(context, cookie, budgetMs) { hub, running ->
             pick(running)?.let { hub.press(it, running.id) }
                 ?: HubClient.Result.Failed(context.getString(R.string.lock_screen_nothing_running))
         }
 
     /** Stops the remembered running activity, and removes its buttons once the hub has accepted. Blocking. */
-    fun stop(context: Context, cookie: String?): HubClient.Result =
-        send(context, cookie, forgetWhenSent = true) { hub, running -> hub.stop(running.id) }
+    fun stop(context: Context, cookie: String?, budgetMs: Long): HubClient.Result =
+        send(context, cookie, budgetMs, forgetWhenSent = true) { hub, running -> hub.stop(running.id) }
 
     private fun send(
-        context: Context, cookie: String?, forgetWhenSent: Boolean = false,
+        context: Context, cookie: String?, budgetMs: Long, forgetWhenSent: Boolean = false,
         request: (HubClient, RunningActivity) -> HubClient.Result,
     ): HubClient.Result {
         val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
@@ -138,7 +138,7 @@ object LockScreen {
         val running = RunningActivity.parse(remembered)
             ?: return HubClient.Result.Failed(context.getString(R.string.lock_screen_nothing_running))
         val hub = prefs.getString(MainActivity.KEY_HUB_URL, null) ?: return HubClient.Result.Failed(context.getString(R.string.lock_screen_no_hub))
-        val result = request(HubClient(hub, cookie), running)
+        val result = request(HubClient(hub, cookie, budgetMs), running)
         if (result == HubClient.Result.ActivityChanged || (forgetWhenSent && result == HubClient.Result.Sent)) forget(context, remembered)
         return if (result == HubClient.Result.ActivityChanged) HubClient.Result.Failed(context.getString(R.string.lock_screen_changed)) else result
     }

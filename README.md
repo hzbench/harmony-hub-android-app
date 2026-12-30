@@ -189,7 +189,7 @@ the 5 minutes again. The rule is in `ScreenOn`. (A hub software update keeps the
 
 While an activity is on, the app keeps a notification with up to five buttons (**Volume down**,
 **Play**, **Volume up**, **Mute** and **OK**, as the hub offers them), public on the lock screen.
-Collapsed it shows three: Volume down, OK and Volume up, or without OK, Volume down, Play and
+Collapsed it shows three: Volume down, OK and Volume up, or without OK, Play, Volume down and
 Volume up. The hub's page works out which command
 each button sends (the same choice the hardware volume keys make) and tells the app; a
 button press goes to the hub from a small receiver, so it works with the app closed.
@@ -219,7 +219,8 @@ and a tap anywhere on it opens the app.
   on the lock screen, when a button is pressed). It works without the notification permission.
 - Volume and mute are sent exactly like the lock-screen buttons, with the same check that the
   activity has not changed.
-- Stop makes the same check, then sends `POST api/v1/activities/run` with `{"activityId":"-1"}`, once.
+- Stop is sent only when the hub confirms that the activity shown is still on: `POST api/v1/activities/run`
+  with `{"activityId":"-1"}`, once. If the hub cannot say, it asks you to open the app.
   When the hub accepts it, the widget and the lock-screen buttons are cleared. If no answer comes back
   it says so and keeps the buttons; it never tries again by itself.
 - An activity for which the hub offers no lock-screen buttons counts as nothing running here too.

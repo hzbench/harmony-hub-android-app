@@ -177,7 +177,7 @@ class HubClientTest {
     }
 
     @Test fun aChangedOrStoppedActivitySendsNothing() {
-        for (body in listOf("""{"activityId":"music"}""", """{"activityId":""}""")) {
+        for (body in listOf("""{"activityId":"music"}""", """{"activityId":"power-off"}""")) {
             stateBody = body
             seen.clear()
             assertEquals(HubClient.Result.ActivityChanged, HubClient(url(), "harmony=a").press(button, "watch"))
@@ -188,7 +188,7 @@ class HubClientTest {
     @Test fun aStateThatCannotBeReadSendsTheCommandAsBefore() {
         val unreadable = listOf(
             401 to """{"activityId":"music"}""", 404 to "", 500 to "oops", 200 to "<html>nope</html>",
-            200 to "{}", 200 to """{"activityId":null}""", 200 to """{"activityId":7}""",
+            200 to "{}", 200 to """{"activityId":null}""", 200 to """{"activityId":7}""", 200 to """{"activityId":""}""",
         )
         for ((status, body) in unreadable) {
             stateStatus = status; stateBody = body
@@ -237,11 +237,21 @@ class HubClientTest {
     }
 
     @Test fun stopSendsNothingWhenSomethingElseIsOn() {
-        for (body in listOf("""{"activityId":"music"}""", """{"activityId":""}""")) {
+        for (body in listOf("""{"activityId":"music"}""", """{"activityId":"power-off"}""")) {
             stateBody = body
             seen.clear()
             assertEquals(HubClient.Result.ActivityChanged, HubClient(url(), "harmony=a").stop("watch"))
             assertEquals(listOf("GET", "GET"), seen.map { it.first })
+        }
+    }
+
+    @Test fun stopNeedsTheHubToConfirmWhatIsOn() {
+        for ((status, body) in listOf(200 to """{"activityId":""}""", 500 to "oops", TinyServer.DROP to "")) {
+            stateStatus = status; stateBody = body
+            seen.clear()
+            val result = HubClient(url(), "harmony=a").stop("watch")
+            assertEquals("Can't tell what is on. Open the app to stop it.", (result as HubClient.Result.Failed).message)
+            assertEquals(0, seen.count { it.first == "POST" })
         }
     }
 
