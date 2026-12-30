@@ -50,6 +50,7 @@ class UpdatesActivity : AppCompatActivity() {
             addView(toolbar, LinearLayout.LayoutParams(-1, resolveDimension(androidx.appcompat.R.attr.actionBarSize)))
             addView(ScrollView(this@UpdatesActivity).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         })
+        keepClearOfSystemBars()
         setSupportActionBar(toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         render()
