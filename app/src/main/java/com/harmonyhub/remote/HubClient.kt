@@ -7,18 +7,24 @@ import org.json.JSONObject
 /**
  * Presses a saved command on the hub without the web page: the same two calls the page
  * makes (read the session's request token, then send the command), using the pairing
- * cookie the WebView already holds. Pure JVM so it can be tested against a local server.
+ * cookie the WebView already holds. In between it can check that the activity the button
+ * belongs to is still the one that is on. Pure JVM so it can be tested against a local server.
  */
 class HubClient(hubUrl: String, private val cookie: String?, private val budgetMs: Long = 8000) {
     sealed class Result {
         object Sent : Result()
+        /** Another activity (or none) is on now, so nothing was sent. */
+        object ActivityChanged : Result()
         data class Failed(val message: String) : Result()
     }
 
     private val http = HubHttp(hubUrl, cookie)
 
-    /** Both calls share one budget, so a button press never outlasts the ~10 s a broadcast is allowed. */
-    fun press(button: LockButton): Result {
+    /**
+     * All the calls share one budget, so a button press never outlasts the ~10 s a broadcast is allowed.
+     * With an [activityId], the command is not sent if the hub says something else is on.
+     */
+    fun press(button: LockButton, activityId: String? = null): Result {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         return try {
             // Reading the session changes nothing, so it gets one more try. The command never does.
@@ -32,6 +38,10 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
             val role = info.optString("role")
             if (role == "pending") return Result.Failed("Waiting for the hub's owner to approve this phone.")
             if (role != "owner" && role != "control") return Result.Failed("This phone isn't paired with the hub yet.")
+            if (activityId != null) {
+                val current = currentActivity(deadline)
+                if (current != null && current != activityId) return Result.ActivityChanged
+            }
             val body = JSONObject().put("deviceId", button.deviceId).put("command", button.command)
                 .put("transport", button.transport).put("mode", "tap").toString()
             val sent = request("POST", "api/v1/commands/send", body, info.optString("csrf"), deadline)
@@ -43,6 +53,22 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
         }
     }
 
+    /**
+     * The id of the activity that is on ("" for none), or null if the hub can't say. It is asked
+     * once, with only part of the time left, so a silent answer still leaves time for the command.
+     */
+    private fun currentActivity(deadline: Long): String? = try {
+        val reply = request("GET", "api/v1/activities/state", null, null, deadline, STATE_MAX_MS)
+        // Only a text counts: a missing or null id is no answer, not "nothing is on".
+        val id = if (reply.status == 200) JSONObject(reply.body).opt("activityId") as? String else null
+        // Cleaned the same way as the remembered id (RunningActivity.parse).
+        id?.filter { !it.isISOControl() }?.trim()
+    } catch (e: java.io.IOException) {
+        null
+    } catch (e: org.json.JSONException) {
+        null
+    }
+
     private fun failed(status: Int) = Result.Failed(when (status) {
         401 -> "This phone isn't paired with the hub yet."
         403 -> "The hub refused the request."
@@ -50,10 +76,16 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
         else -> "The hub answered with an error ($status)."
     })
 
-    private fun request(method: String, path: String, body: String?, csrf: String?, deadline: Long): HubHttp.Reply {
+    private fun request(method: String, path: String, body: String?, csrf: String?, deadline: Long, maxMs: Long = Long.MAX_VALUE): HubHttp.Reply {
         val left = (deadline - System.nanoTime()) / 1_000_000
         if (left <= 0) throw java.net.SocketTimeoutException("out of time")
-        return http.request(method, path, body, csrf, left)
+        // A capped request also leaves at least half of what is left. Never 0, which means no timeout.
+        val timeout = if (maxMs == Long.MAX_VALUE) left else minOf(maxMs, left / 2).coerceAtLeast(1)
+        return http.request(method, path, body, csrf, timeout)
+    }
+
+    private companion object {
+        const val STATE_MAX_MS = 2000L
     }
 }
 

@@ -35,6 +35,7 @@ object LockScreen {
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** Shows the buttons for [running], or removes them when nothing is. */
+    @Synchronized
     fun update(context: Context, running: RunningActivity?) {
         val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -102,13 +103,24 @@ object LockScreen {
         else -> R.drawable.ic_lock_play
     }
 
+    /** Removes the buttons, unless the app has remembered something else since [json] was read. */
+    @Synchronized
+    private fun forget(context: Context, json: String?) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_RUNNING, null) == json) update(context, null)
+    }
+
     /** Presses button [index] of the remembered running activity. Blocking: call off the main thread. */
     fun press(context: Context, index: Int, cookie: String?): HubClient.Result {
         val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-        val running = RunningActivity.parse(prefs.getString(KEY_RUNNING, null))
+        val remembered = prefs.getString(KEY_RUNNING, null)
+        val running = RunningActivity.parse(remembered)
             ?: return HubClient.Result.Failed(context.getString(R.string.lock_screen_nothing_running))
         val button = running.buttons.getOrNull(index) ?: return HubClient.Result.Failed(context.getString(R.string.lock_screen_nothing_running))
         val hub = prefs.getString(MainActivity.KEY_HUB_URL, null) ?: return HubClient.Result.Failed(context.getString(R.string.lock_screen_no_hub))
-        return HubClient(hub, cookie).press(button)
+        val result = HubClient(hub, cookie).press(button, running.id)
+        if (result != HubClient.Result.ActivityChanged) return result
+        forget(context, remembered)
+        return HubClient.Result.Failed(context.getString(R.string.lock_screen_changed))
     }
 }

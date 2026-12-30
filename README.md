@@ -196,8 +196,11 @@ button press goes to the hub from a small receiver, so it works with the app clo
 - **The buttons work while the phone is locked.** That is the point, but it also means
   anyone holding the locked phone can press them. Stop the activity (or turn off the app's
   notifications) to remove them.
-- The notification goes away when the activity is stopped from the app. If it is stopped
-  from another phone, it stays until the app is next opened. Swiping it away hides it
+- The notification goes away when the activity is stopped from the app. If it is stopped or
+  changed from somewhere else (another phone), it stays until the app is next opened or a button
+  is pressed: before sending, the app asks the hub what is on, and if that is something else it
+  sends nothing, removes the notification and says to open the app. If the hub doesn't say, the
+  button is sent as usual. Swiping it away hides it
   until the app next opens with an activity running.
 - It is removed when the hub address is changed.
 
