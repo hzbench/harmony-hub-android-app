@@ -192,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         DebugLog.init(this)
         DebugLog.log("app", "opened")
         setContentView(R.layout.activity_main)
+        keepClearOfSystemBars()
 
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
