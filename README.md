@@ -185,8 +185,10 @@ the 5 minutes again. The rule is in `ScreenOn`. (A hub software update keeps the
 
 ## Lock-screen buttons
 
-While an activity is on, the app keeps a notification with **Volume down**, **Play** and
-**Volume up** buttons, public on the lock screen. The hub's page works out which command
+While an activity is on, the app keeps a notification with up to five buttons (**Volume down**,
+**Play**, **Volume up**, **Mute** and **OK**, as the hub offers them), public on the lock screen.
+Collapsed it shows three: Volume down, OK and Volume up, or without OK, Volume down, Play and
+Volume up. The hub's page works out which command
 each button sends (the same choice the hardware volume keys make) and tells the app; a
 button press goes to the hub from a small receiver, so it works with the app closed.
 

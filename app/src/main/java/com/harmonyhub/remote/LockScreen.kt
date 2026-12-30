@@ -13,7 +13,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 
 /**
- * The Volume − / Play / Volume + notification that stays on the lock screen while an
+ * The notification of remote buttons (volume, play, mute, OK) that stays on the lock screen while an
  * activity is on. The hub's page says what is running (see MainActivity's bridge); a
  * button press goes to [LockScreenReceiver], which works with or without the app open.
  */
@@ -80,7 +80,7 @@ object LockScreen {
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setStyle(Notification.MediaStyle().setShowActionsInCompactView(*compactActions(running)))
+            .setStyle(Notification.MediaStyle().setShowActionsInCompactView(*running.compactButtons().toIntArray()))
         running.buttons.forEachIndexed { index, button ->
             val press = PendingIntent.getBroadcast(
                 context, index,
@@ -92,14 +92,11 @@ object LockScreen {
         return builder.build()
     }
 
-    /** Android shows at most three actions in the collapsed notification; Mute waits for the expanded one. */
-    private fun compactActions(running: RunningActivity): IntArray =
-        running.buttons.indices.filter { running.buttons.size <= 3 || running.buttons[it].key != "mute" }.take(3).toIntArray()
-
     private fun iconFor(key: String) = when (key) {
         "volumedown" -> R.drawable.ic_lock_volume_down
         "volumeup" -> R.drawable.ic_lock_volume_up
         "mute" -> R.drawable.ic_lock_mute
+        "ok" -> R.drawable.ic_lock_ok
         else -> R.drawable.ic_lock_play
     }
 

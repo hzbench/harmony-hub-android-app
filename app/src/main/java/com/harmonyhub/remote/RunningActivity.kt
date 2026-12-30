@@ -10,13 +10,25 @@ data class LockButton(val key: String, val label: String, val deviceId: String, 
  * on the lock screen. Kept free of Android classes so it can be unit-tested on the JVM.
  */
 data class RunningActivity(val id: String, val name: String, val buttons: List<LockButton>) {
+    /**
+     * Which buttons (indices into [buttons], in the order shown) go in the collapsed
+     * notification, where Android has room for three. With OK and both volume buttons:
+     * volume down, OK, volume up. Otherwise the first three, leaving Mute out when there
+     * are more than three.
+     */
+    fun compactButtons(): List<Int> {
+        val middle = listOf("volumedown", "ok", "volumeup").map { key -> buttons.indexOfFirst { it.key == key } }
+        if (middle.none { it < 0 }) return middle
+        return buttons.indices.filter { buttons.size <= 3 || buttons[it].key != "mute" }.take(3)
+    }
+
     fun toJson(): String = JSONObject().put("id", id).put("name", name).put("buttons", org.json.JSONArray(buttons.map {
         JSONObject().put("key", it.key).put("label", it.label).put("deviceId", it.deviceId).put("command", it.command).put("transport", it.transport)
     })).toString()
 
     companion object {
         const val MAX_NAME = 60
-        private const val MAX_BUTTONS = 4
+        private const val MAX_BUTTONS = 5
 
         /** The page sends an empty string when nothing is running. Anything unusable is "nothing". */
         fun parse(json: String?): RunningActivity? {

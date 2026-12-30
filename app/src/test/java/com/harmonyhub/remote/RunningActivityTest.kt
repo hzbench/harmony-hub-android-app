@@ -56,9 +56,39 @@ class RunningActivityTest {
         assertNull(RunningActivity.parse("""{"id":"$long","name":"A","buttons":[${button("play", "Play")}]}"""))
     }
 
-    @Test fun atMostFourButtons() {
+    @Test fun atMostFiveButtons() {
         val many = (1..6).joinToString(",") { button("k$it", "B$it") }
-        assertEquals(4, RunningActivity.parse("""{"id":"a","name":"A","buttons":[$many]}""")!!.buttons.size)
+        assertEquals(5, RunningActivity.parse("""{"id":"a","name":"A","buttons":[$many]}""")!!.buttons.size)
+    }
+
+    private fun running(vararg keys: String) =
+        RunningActivity("a", "A", keys.map { LockButton(it, it, "1", it, "ir") })
+
+    private fun collapsed(vararg keys: String) = running(*keys).let { r -> r.compactButtons().map { r.buttons[it].key } }
+
+    @Test fun okIsTheFifthButtonAndStaysLast() {
+        val keys = listOf("volumedown", "play", "volumeup", "mute", "ok")
+        val parsed = RunningActivity.parse("""{"id":"a","name":"A","buttons":[${keys.joinToString(",") { button(it, it) }}]}""")!!
+        assertEquals(keys, parsed.buttons.map { it.key })
+    }
+
+    @Test fun collapsedPutsOkBetweenTheVolumeButtons() {
+        val expected = listOf("volumedown", "ok", "volumeup")
+        assertEquals(expected, collapsed("volumedown", "play", "volumeup", "mute", "ok"))
+        assertEquals(expected, collapsed("volumedown", "play", "volumeup", "ok"))
+        assertEquals(expected, collapsed("volumedown", "volumeup", "ok"))
+    }
+
+    @Test fun collapsedWithoutOkIsUnchanged() {
+        assertEquals(listOf("volumedown", "play", "volumeup"), collapsed("volumedown", "play", "volumeup", "mute"))
+        assertEquals(listOf("volumedown", "play", "volumeup"), collapsed("volumedown", "play", "volumeup"))
+        assertEquals(listOf("volumedown", "volumeup", "mute"), collapsed("volumedown", "volumeup", "mute"))
+        assertEquals(listOf("play"), collapsed("play"))
+    }
+
+    @Test fun collapsedWithOkButNotBothVolumeButtons() {
+        assertEquals(listOf("play", "ok"), collapsed("play", "ok"))
+        assertEquals(listOf("volumedown", "play", "ok"), collapsed("volumedown", "play", "mute", "ok"))
     }
 
     @Test fun nameIsCleanedCappedAndFallsBackToTheId() {
