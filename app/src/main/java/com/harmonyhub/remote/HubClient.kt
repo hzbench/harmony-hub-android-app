@@ -5,8 +5,8 @@ import java.net.URL
 import org.json.JSONObject
 
 /**
- * Presses a saved command on the hub without the web page: the same two calls the page
- * makes (read the session's request token, then send the command), using the pairing
+ * Presses a saved command, or stops the activity, on the hub without the web page: the same two calls
+ * the page makes (read the session's request token, then send the request), using the pairing
  * cookie the WebView already holds. In between it can check that the activity the button
  * belongs to is still the one that is on. Pure JVM so it can be tested against a local server.
  */
@@ -20,11 +20,20 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
 
     private val http = HubHttp(hubUrl, cookie)
 
+    /** Presses [button]. With an [activityId], nothing is sent if the hub says something else is on. */
+    fun press(button: LockButton, activityId: String? = null): Result =
+        send("api/v1/commands/send", activityId, JSONObject().put("deviceId", button.deviceId).put("command", button.command)
+            .put("transport", button.transport).put("mode", "tap"))
+
+    /** Stops the activity [activityId]. Nothing is sent if the hub says something else (or nothing) is on. */
+    fun stop(activityId: String): Result =
+        send("api/v1/activities/run", activityId, JSONObject().put("activityId", STOP_ID))
+
     /**
-     * All the calls share one budget, so a button press never outlasts the ~10 s a broadcast is allowed.
-     * With an [activityId], the command is not sent if the hub says something else is on.
+     * The POST is sent at most once, whatever happens to its answer. All the calls share one budget,
+     * so a button press never outlasts the ~10 s a broadcast is allowed.
      */
-    fun press(button: LockButton, activityId: String? = null): Result {
+    private fun send(path: String, activityId: String?, body: JSONObject): Result {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         return try {
             // Reading the session changes nothing, so it gets one more try. The command never does.
@@ -42,9 +51,7 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
                 val current = currentActivity(deadline)
                 if (current != null && current != activityId) return Result.ActivityChanged
             }
-            val body = JSONObject().put("deviceId", button.deviceId).put("command", button.command)
-                .put("transport", button.transport).put("mode", "tap").toString()
-            val sent = request("POST", "api/v1/commands/send", body, info.optString("csrf"), deadline)
+            val sent = request("POST", path, body.toString(), info.optString("csrf"), deadline)
             if (sent.status in 200..299) Result.Sent else failed(sent.status)
         } catch (e: java.io.IOException) {
             Result.Failed("Couldn't reach the hub.")
@@ -86,6 +93,8 @@ class HubClient(hubUrl: String, private val cookie: String?, private val budgetM
 
     private companion object {
         const val STATE_MAX_MS = 2000L
+        /** The hub's id for "nothing on": running it stops whatever is. */
+        const val STOP_ID = "-1"
     }
 }
 

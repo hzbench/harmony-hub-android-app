@@ -10,6 +10,9 @@ data class LockButton(val key: String, val label: String, val deviceId: String, 
  * on the lock screen. Kept free of Android classes so it can be unit-tested on the JVM.
  */
 data class RunningActivity(val id: String, val name: String, val buttons: List<LockButton>) {
+    /** The button called [key], if the hub offers it. */
+    fun button(key: String): LockButton? = buttons.firstOrNull { it.key == key }
+
     /**
      * Which buttons (indices into [buttons], in the order shown) go in the collapsed
      * notification, where Android has room for three. With OK and both volume buttons:

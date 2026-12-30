@@ -26,6 +26,10 @@
     <string name="lock_screen_no_hub">No hub address is set.</string>
     <string name="lock_screen_changed">The activity changed. Open the app.</string>
     <string name="lock_screen_slow">The hub is slow to answer. Try again.</string>
+    <string name="widget_description">Volume, mute and Stop for the activity that is on</string>
+    <string name="widget_nothing_running">Nothing is running. Tap to open the remote.</string>
+    <string name="widget_stop">Stop</string>
+    <string name="widget_stop_description">Stop %1$s</string>
     <string name="settings_title">Settings</string>
     <string name="action_settings">Settings</string>
     <string name="updates_heading">Updates</string>

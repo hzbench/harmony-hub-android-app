@@ -16,12 +16,22 @@ private object PressQueue {
     const val MAX_WAIT_MS = 5000L
 }
 
-/** Receives a tap on one of the lock-screen buttons and presses it on the hub. */
+/** Receives a tap on one of the lock-screen or widget buttons and sends it to the hub. */
 class LockScreenReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != LockScreen.ACTION_PRESS) return
-        val index = intent.getIntExtra(LockScreen.EXTRA_INDEX, -1)
         val app = context.applicationContext
+        val send: (String?) -> HubClient.Result = when (intent.action) {
+            LockScreen.ACTION_PRESS -> {
+                val index = intent.getIntExtra(LockScreen.EXTRA_INDEX, -1)
+                fun(cookie: String?) = LockScreen.press(app, index, cookie)
+            }
+            RemoteWidget.ACTION_PRESS -> {
+                val key = intent.getStringExtra(RemoteWidget.EXTRA_KEY) ?: return
+                fun(cookie: String?) = LockScreen.press(app, key, cookie)
+            }
+            RemoteWidget.ACTION_STOP -> fun(cookie: String?) = LockScreen.stop(app, cookie)
+            else -> return
+        }
         val hub = app.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE).getString(MainActivity.KEY_HUB_URL, null)
         // The pairing cookie lives in the WebView's store; read it here, on the main thread.
         val cookie = try {
@@ -37,7 +47,7 @@ class LockScreenReceiver : BroadcastReceiver() {
                 if (SystemClock.elapsedRealtime() - received > PressQueue.MAX_WAIT_MS) {
                     say(app.getString(R.string.lock_screen_slow))
                 } else {
-                    val result = LockScreen.press(app, index, cookie)
+                    val result = send(cookie)
                     if (result is HubClient.Result.Failed) say(result.message)
                 }
             } finally {

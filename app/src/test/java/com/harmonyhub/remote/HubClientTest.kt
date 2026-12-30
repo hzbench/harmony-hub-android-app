@@ -225,6 +225,41 @@ class HubClientTest {
         assertEquals(checkedPress, seen.map { it.first to it.second })
     }
 
+    private val checkedStop = checkedPress.dropLast(1) + ("POST" to "/api/v1/activities/run")
+
+    @Test fun stopRunsTheOffActivityWithTheSameHeaders() {
+        assertEquals(HubClient.Result.Sent, HubClient(url(), "harmony=secret").stop("watch"))
+        assertEquals(checkedStop, seen.map { it.first to it.second })
+        assertTrue(seen.all { it.third["cookie"] == "harmony=secret" })
+        assertEquals("token-123", seen[2].third["x-harmony-csrf"])
+        assertEquals("application/json", seen[2].third["content-type"])
+        assertEquals("""{"activityId":"-1"}""", bodies[2])
+    }
+
+    @Test fun stopSendsNothingWhenSomethingElseIsOn() {
+        for (body in listOf("""{"activityId":"music"}""", """{"activityId":""}""")) {
+            stateBody = body
+            seen.clear()
+            assertEquals(HubClient.Result.ActivityChanged, HubClient(url(), "harmony=a").stop("watch"))
+            assertEquals(listOf("GET", "GET"), seen.map { it.first })
+        }
+    }
+
+    @Test fun aStopThatFailsOrGetsNoAnswerIsNeverSentAgain() {
+        for ((status, message) in listOf(TinyServer.DROP to "Couldn't reach the hub.", 409 to "The hub is busy. Try again in a moment.", 403 to "The hub refused the request.")) {
+            sendStatus = status
+            seen.clear()
+            assertEquals(message, (HubClient(url(), "harmony=a").stop("watch") as HubClient.Result.Failed).message)
+            assertEquals(checkedStop, seen.map { it.first to it.second })
+        }
+    }
+
+    @Test fun anUnpairedPhoneCannotStop() {
+        sessionStatus = 401
+        assertTrue((HubClient(url(), null).stop("watch") as HubClient.Result.Failed).message.contains("paired"))
+        assertEquals(listOf("GET"), seen.map { it.first })
+    }
+
     @Test fun addsTheTrailingSlashItNeeds() {
         assertEquals(HubClient.Result.Sent, HubClient(url().removeSuffix("/"), null).press(button))
     }

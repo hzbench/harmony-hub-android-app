@@ -97,6 +97,31 @@ class RunningActivityTest {
         assertEquals("a", RunningActivity.parse("""{"id":"a","name":"  ","buttons":[${button("play", "Play")}]}""")!!.name)
     }
 
+    @Test fun theWidgetSaysWhenNothingIsRunning() {
+        assertEquals(WidgetState.NothingRunning, WidgetState.of(null))
+        assertEquals(WidgetState.NothingRunning, WidgetState.of(RunningActivity.parse("")))
+    }
+
+    private fun widget(vararg keys: String) = WidgetState.of(running(*keys)) as WidgetState.Running
+
+    @Test fun theWidgetShowsVolumeAndMuteInItsOwnOrder() {
+        val shown = widget("volumedown", "play", "volumeup", "mute", "ok")
+        assertEquals("A", shown.name)
+        assertEquals(listOf("volumedown", "mute", "volumeup"), shown.buttons.keys.toList())
+        assertEquals(listOf("volumedown", "mute", "volumeup"), shown.buttons.values.map { it.command })
+    }
+
+    @Test fun theWidgetLeavesOutWhatTheHubDoesNotOffer() {
+        assertEquals(listOf("volumedown", "volumeup"), widget("volumeup", "volumedown").buttons.keys.toList())
+        // Still running, so Stop is there even without a volume button.
+        assertEquals(emptyList<String>(), widget("play").buttons.keys.toList())
+    }
+
+    @Test fun aButtonIsFoundByItsKey() {
+        assertEquals("mute", running("play", "mute").button("mute")!!.command)
+        assertNull(running("play").button("mute"))
+    }
+
     @Test fun roundTripsThroughJson() {
         val original = RunningActivity("a", "A", listOf(LockButton("play", "Play", "rk", "Play", "roku")))
         assertEquals(original, RunningActivity.parse(original.toJson()))

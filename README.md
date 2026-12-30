@@ -208,6 +208,24 @@ button press goes to the hub from a small receiver, so it works with the app clo
   until the app next opens with an activity running.
 - It is removed when the hub address is changed.
 
+## Home-screen widget
+
+The **Hub Remote** widget shows the activity that is on with **Volume down**, **Mute**, **Volume up**
+(those the hub offers) and **Stop**. Tapping its name opens the app. With nothing running it says so,
+and a tap anywhere on it opens the app.
+
+- It shows what the lock-screen buttons show and changes when they do. It never asks the hub by
+  itself, so an activity started or stopped from somewhere else shows once the app is opened (or, as
+  on the lock screen, when a button is pressed). It works without the notification permission.
+- Volume and mute are sent exactly like the lock-screen buttons, with the same check that the
+  activity has not changed.
+- Stop makes the same check, then sends `POST api/v1/activities/run` with `{"activityId":"-1"}`, once.
+  When the hub accepts it, the widget and the lock-screen buttons are cleared. If no answer comes back
+  it says so and keeps the buttons; it never tries again by itself.
+- An activity for which the hub offers no lock-screen buttons counts as nothing running here too.
+
+What it shows is decided in `WidgetState`; `RemoteWidget` draws it.
+
 ## File picker
 
 The hub's page can ask for a file (Setup > Software update picks a `hub-release-*.json`).
