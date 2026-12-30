@@ -16,7 +16,7 @@ volume-key hook, the `confirm()`/`alert()` dialogs, keep-screen-on and the
 - Android Studio (recommended — handles the Gradle wrapper, SDK, and JDK
   for you), or: JDK 17 + Android SDK command-line tools + Gradle 8.7.
 - The hub must serve the daily-use UI at `/go/` and its
-  `window.harmonyHardwareVolume` hook (`../control/payload/www/go.js`; the
+  volume hooks (see *Volume keys*; `../control/payload/www/go.js`, while the
   original pages at the root keep their own copy in `app.js`).
 
 ## Building and running
@@ -130,9 +130,11 @@ keys, the error and loading screens and the dialogs still need a phone.
 On first launch it asks for the hub's address (`<ip>:8080` or a full
 `http://...` URL), stores it in `SharedPreferences`, and loads the hub's
 `/go/` UI (a stored address that already ends in `/go/` works too). Change it later
-in the app under Setup → Hub address (or with "Change hub address" on the error screen). The toolbar shows the hub's name and a connection icon; it is hidden on remotes, where the page's own header carries the icon. There's no discovery
-mechanism by design — set a DHCP reservation for the hub's MAC in your
-router so the address stays stable (see `PLAN.md`).
+in the app under Setup → Hub address (or with "Change hub address" on the error screen). The toolbar shows the hub's name and a connection icon; it is hidden on remotes, where the page's own header carries the icon. **Find hub** in the same dialog searches for it: it asks port 8080 of every address in the phone's
+own Wi-Fi /24 (private addresses only) for `api/v1/session`, without cookies, and keeps what says it
+is a Harmony Hub. One result fills the address, several are offered as a list; nothing is saved until
+you tap Save. It searches only when tapped, so set a DHCP reservation for the hub's MAC in your router
+to keep the address stable.
 
 ## Error screen
 
@@ -144,28 +146,51 @@ as a hub without the `/go/` UI, which gets its own "update the hub"
 message); failed sub-resources are ignored. It clears when a page loads
 successfully.
 
+A hub that doesn't answer within 8 seconds counts as off the network (once it
+answers, the rest of the page gets 30 seconds). While the screen is in front the
+app then loads the page again every 5 seconds, behind the error screen; it stops
+when the screen is left and tries at once on return. Of the HTTP errors only 503 (busy) is retried.
+The timing is in `LoadWatchdog`.
+
 ## Cleartext HTTP
 
 The hub serves plain HTTP by design (no TLS — see the main repo's
 `docs/SECURITY.md`). Android blocks cleartext WebView traffic by default
-on API 28+, so this app currently sets `android:usesCleartextTraffic=
-"true"` as a blanket allowance. Once the hub's real IP is known, tighten
-this to just that address — see the `TODO` comments in
-`app/src/main/AndroidManifest.xml` and
-`app/src/main/res/xml/network_security_config.xml`.
+on API 28+, so this app sets `android:usesCleartextTraffic="true"`. The
+allowance covers the whole app rather than one address, because each user
+enters their own hub's address when the app runs.
 
 ## Volume keys
 
-`MainActivity.onKeyDown()` intercepts `KEYCODE_VOLUME_UP`/`_DOWN` and
-calls `window.harmonyHardwareVolume('up' | 'down')` in the page via
-`evaluateJavascript`. This only fires while the app is in the foreground
-— background/locked-screen capture was deliberately not pursued (would
-need a foreground service and/or an Accessibility Service permission).
+`MainActivity` takes `KEYCODE_VOLUME_UP`/`_DOWN` and hands them to the page through
+`evaluateJavascript`; the rule is in `VolumeKeys`.
+
+- When a key goes down it calls `window.harmonyVolumeDown('up' | 'down')`, and when it is let go
+  `window.harmonyVolumeUp('up' | 'down')`. The page does its own repeating while the key is held.
+  Losing focus (a dialog, the notification shade, leaving the app) also calls `harmonyVolumeUp`.
+- A hub without `harmonyVolumeDown` gets `window.harmonyHardwareVolume('up' | 'down')` on the
+  press and on each key repeat, as before.
+- If the hook called on the press returns `false`, the page has no volume target and the key
+  changes the phone's volume instead. Any other result leaves the phone's volume alone, as does a
+  page with none of these hooks.
+
+This only works while the app is in the foreground — background/locked-screen capture was
+deliberately not pursued (would need a foreground service and/or an Accessibility Service
+permission).
+
+## Screen on
+
+The app keeps the phone's screen on only while a remote is shown (when the page hides the
+toolbar), and lets go after 5 minutes without a touch or key; the phone's own screen timeout
+applies from then, and everywhere else. The next touch or key, or coming back to the app, starts
+the 5 minutes again. The rule is in `ScreenOn`. (A hub software update keeps the screen on for as long as it runs.)
 
 ## Lock-screen buttons
 
-While an activity is on, the app keeps a notification with **Volume down**, **Play** and
-**Volume up** buttons, public on the lock screen. The hub's page works out which command
+While an activity is on, the app keeps a notification with up to five buttons (**Volume down**,
+**Play**, **Volume up**, **Mute** and **OK**, as the hub offers them), public on the lock screen.
+Collapsed it shows three: Volume down, OK and Volume up, or without OK, Play, Volume down and
+Volume up. The hub's page works out which command
 each button sends (the same choice the hardware volume keys make) and tells the app; a
 button press goes to the hub from a small receiver, so it works with the app closed.
 
@@ -175,10 +200,32 @@ button press goes to the hub from a small receiver, so it works with the app clo
 - **The buttons work while the phone is locked.** That is the point, but it also means
   anyone holding the locked phone can press them. Stop the activity (or turn off the app's
   notifications) to remove them.
-- The notification goes away when the activity is stopped from the app. If it is stopped
-  from another phone, it stays until the app is next opened. Swiping it away hides it
+- The notification goes away when the activity is stopped from the app. If it is stopped or
+  changed from somewhere else (another phone), it stays until the app is next opened or a button
+  is pressed: before sending, the app asks the hub what is on, and if that is something else it
+  sends nothing, removes the notification and says to open the app. If the hub doesn't say, the
+  button is sent as usual. Swiping it away hides it
   until the app next opens with an activity running.
 - It is removed when the hub address is changed.
+
+## Home-screen widget
+
+The **Hub Remote** widget shows the activity that is on with **Volume down**, **Mute**, **Volume up**
+(those the hub offers) and **Stop**. Tapping its name opens the app. With nothing running it says so,
+and a tap anywhere on it opens the app.
+
+- It shows what the lock-screen buttons show and changes when they do. It never asks the hub by
+  itself, so an activity started or stopped from somewhere else shows once the app is opened (or, as
+  on the lock screen, when a button is pressed). It works without the notification permission.
+- Volume and mute are sent exactly like the lock-screen buttons, with the same check that the
+  activity has not changed.
+- Stop is sent only when the hub confirms that the activity shown is still on: `POST api/v1/activities/run`
+  with `{"activityId":"-1"}`, once. If the hub cannot say, it asks you to open the app.
+  When the hub accepts it, the widget and the lock-screen buttons are cleared. If no answer comes back
+  it says so and keeps the buttons; it never tries again by itself.
+- An activity for which the hub offers no lock-screen buttons counts as nothing running here too.
+
+What it shows is decided in `WidgetState`; `RemoteWidget` draws it.
 
 ## File picker
 

@@ -15,15 +15,6 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.HubRemote"
         android:usesCleartextTraffic="true">
-        <!--
-          TODO once the hub's DHCP-reserved LAN IP is known: this blanket
-          cleartext allowance can be narrowed. Fill in that IP in
-          res/xml/network_security_config.xml, then replace the
-          usesCleartextTraffic attribute above with:
-            android:networkSecurityConfig="@xml/network_security_config"
-          Scopes the plaintext-HTTP allowance to exactly the hub's address
-          instead of the whole app (see PLAN.md's least-privilege note).
-        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -42,8 +33,32 @@
             android:screenOrientation="portrait"
             tools:ignore="DiscouragedApi,SourceLockedOrientationActivity" />
 
+        <!-- Lets Settings > Troubleshooting send the debug log (res/xml/file_paths.xml: that folder only). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".LockScreenReceiver"
             android:exported="false" />
+
+        <!-- The home-screen widget. Not exported: only the system sends it updates. -->
+        <receiver
+            android:name=".RemoteWidget"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/remote_widget" />
+        </receiver>
     </application>
 </manifest>
