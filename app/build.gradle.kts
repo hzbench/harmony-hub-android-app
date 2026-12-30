@@ -25,7 +25,7 @@ if (signingProblem != null) {
 
 android {
     namespace = "com.harmonyhub.remote"
-    compileSdk = 34
+    compileSdk = 37
 
     defaultConfig {
         // The app's identity on a phone: changing it later makes a different app (installs
@@ -33,7 +33,7 @@ android {
         applicationId = "io.github.hzbench.hubremote"
         // Android 8.0+. Lower this if your phone is older than that.
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         // The version comes from the release tag: the GitHub workflow passes -PversionName=1.2.3
         // -PversionCode=10203 (major*10000 + minor*100 + patch). These defaults are for local
         // builds only. A build with the default code 1 can't update anyone's existing install, so
