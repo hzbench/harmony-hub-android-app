@@ -37,6 +37,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.addCallback
 import android.net.Uri
@@ -44,6 +45,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import java.net.Inet4Address
+import java.net.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * Minimal WebView wrapper around the harmony-hub-control local web UI.
@@ -556,13 +561,27 @@ class MainActivity : AppCompatActivity() {
             hint = getString(R.string.prompt_hub_address)
             setText(existing?.removePrefix("http://")?.removeSuffix("/") ?: "")
         }
+        val findStatus = TextView(this).apply {
+            val side = (4 * resources.displayMetrics.density).toInt()
+            setPadding(side, 0, side, 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val side = (20 * resources.displayMetrics.density).toInt()
+            setPadding(side, 0, side, 0)
+            addView(input)
+            addView(findStatus)
+        }
         // With no address saved there is nothing to go back to, so Cancel only appears when changing one.
         val canCancel = !existing.isNullOrBlank()
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.app_name)
             .setMessage(R.string.prompt_hub_address)
-            .setView(input)
+            .setView(form)
             .setCancelable(canCancel)
+            .setNeutralButton(R.string.button_find_hub, null)
             .setPositiveButton(R.string.button_save) { _, _ ->
                 val typed = input.text.toString().trim()
                 if (typed.isEmpty()) {
@@ -581,7 +600,68 @@ class MainActivity : AppCompatActivity() {
                 load(url)
             }
         if (canCancel) dialog.setNegativeButton(R.string.button_cancel, null)
-        dialog.show()
+        val shown = dialog.show()
+        // Set after show(), so that pressing it leaves the dialog open.
+        val find = shown.getButton(AlertDialog.BUTTON_NEUTRAL)
+        val closed = AtomicBoolean(false)
+        shown.setOnDismissListener { closed.set(true) }
+        find.setOnClickListener { findHub(input, findStatus, find, closed) }
+    }
+
+    /** "Find hub": searches the Wi-Fi and puts what it finds in the address field; Save is still the person's. */
+    private fun findHub(input: EditText, status: TextView, button: Button, closed: AtomicBoolean) {
+        fun say(message: Int) {
+            status.setText(message)
+            status.visibility = View.VISIBLE
+        }
+        val wifi = wifiAddress()
+        if (wifi == null) {
+            say(R.string.find_no_wifi)
+            return
+        }
+        val (network, own) = wifi
+        button.isEnabled = false
+        say(R.string.find_searching)
+        thread(isDaemon = true) {
+            val found = HubFinder.search(HubFinder.subnetHosts(own), cancelled = { closed.get() }) { host ->
+                // Over the Wi-Fi itself, even when the phone's default network is mobile data or a VPN.
+                HubFinder.answers(host) { network.openConnection(it, Proxy.NO_PROXY) }
+            }.map { "$it:${HubFinder.PORT}" }
+            DebugLog.log("app", "find hub: ${found.size} found")
+            runOnUiThread {
+                if (closed.get() || isFinishing || isDestroyed) return@runOnUiThread
+                button.isEnabled = true
+                when (found.size) {
+                    0 -> say(R.string.find_none)
+                    1 -> {
+                        input.setText(found[0])
+                        say(R.string.find_one)
+                    }
+                    else -> {
+                        say(R.string.find_several)
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.find_several)
+                            .setItems(found.toTypedArray()) { _, which -> input.setText(found[which]) }
+                            .setNegativeButton(R.string.button_cancel, null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** The Wi-Fi network and the phone's private IPv4 address on it, or null when there is none. */
+    private fun wifiAddress(): Pair<Network, String>? {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")   // the replacement is a callback; this is a one-off look
+        for (network in manager.allNetworks) {
+            val caps = manager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val address = manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
+                ?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+            if (address != null) return network to address
+        }
+        return null
     }
 
     // The connection icon. Hidden until the page first reports a state, so a hub running an

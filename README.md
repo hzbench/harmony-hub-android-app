@@ -130,9 +130,11 @@ keys, the error and loading screens and the dialogs still need a phone.
 On first launch it asks for the hub's address (`<ip>:8080` or a full
 `http://...` URL), stores it in `SharedPreferences`, and loads the hub's
 `/go/` UI (a stored address that already ends in `/go/` works too). Change it later
-in the app under Setup → Hub address (or with "Change hub address" on the error screen). The toolbar shows the hub's name and a connection icon; it is hidden on remotes, where the page's own header carries the icon. There's no discovery
-mechanism by design — set a DHCP reservation for the hub's MAC in your
-router so the address stays stable (see `PLAN.md`).
+in the app under Setup → Hub address (or with "Change hub address" on the error screen). The toolbar shows the hub's name and a connection icon; it is hidden on remotes, where the page's own header carries the icon. **Find hub** in the same dialog searches for it: it asks port 8080 of every address in the phone's
+own Wi-Fi /24 (private addresses only) for `api/v1/session`, without cookies, and keeps what says it
+is a Harmony Hub. One result fills the address, several are offered as a list; nothing is saved until
+you tap Save. It searches only when tapped, so set a DHCP reservation for the hub's MAC in your router
+to keep the address stable.
 
 ## Error screen
 

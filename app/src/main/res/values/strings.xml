@@ -7,6 +7,12 @@
     <string name="action_change_hub">Change hub address</string>
     <string name="button_save">Save</string>
     <string name="button_cancel">Cancel</string>
+    <string name="button_find_hub">Find hub</string>
+    <string name="find_searching">Searching this Wi-Fi…</string>
+    <string name="find_one">Found a hub. Tap Save to use it.</string>
+    <string name="find_several">Choose a hub</string>
+    <string name="find_none">No hub found on this Wi-Fi. You can type its address.</string>
+    <string name="find_no_wifi">Connect this phone to Wi-Fi to search, or type the address.</string>
     <string name="error_heading">Can’t reach the hub</string>
     <string name="error_unreachable">The hub at %1$s isn’t answering. It seems to be off the network. Check that the hub is on and that this phone is on the same network. Trying again every few seconds…</string>
     <string name="error_slow">The hub at %1$s answered, but its page didn’t finish loading. The connection may be weak. Trying again every few seconds…</string>

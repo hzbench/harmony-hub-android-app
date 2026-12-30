@@ -127,6 +127,22 @@ class HubClientTest {
         assertEquals("Couldn't reach the hub.", (HubClient(dead, "harmony=a").press(button) as HubClient.Result.Failed).message)
     }
 
+    @Test fun findHubAsksForTheSessionWithoutACookie() {
+        sessionBody = """{"platform":"Harmony Hub"}"""
+        assertTrue(HubFinder.answers("127.0.0.1", server.port))
+        assertEquals(listOf("GET" to "/api/v1/session"), seen.map { it.first to it.second })
+        assertTrue(seen.none { it.third.containsKey("cookie") })
+    }
+
+    @Test fun findHubPassesOverWhatIsNotAHub() {
+        assertTrue("another service", !HubFinder.answers("127.0.0.1", server.port))
+        sessionBody = """{"platform":"Harmony Hub","padding":"${"x".repeat(20_000)}"}"""
+        assertTrue("an oversized reply", !HubFinder.answers("127.0.0.1", server.port))
+        val port = server.port
+        server.stop()
+        assertTrue("nothing listening", !HubFinder.answers("127.0.0.1", port))
+    }
+
     @Test fun anUnexpectedReplyIsAFailure() {
         sessionBody = "<html>nope</html>"
         assertEquals("The hub sent something unexpected.", (HubClient(url(), null).press(button) as HubClient.Result.Failed).message)
